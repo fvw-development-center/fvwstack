@@ -161,11 +161,15 @@ def prose(text, unclosed=None):
         indent = len(expanded) - len(expanded.lstrip(' '))
         blank = not line.strip()
         while items and items[-1][0] > quote_depth:
-            items.pop()  # lists opened inside a quote end with it; lists around it carry on
+            items.pop()  # lists opened inside a quote end with it
+        if quote:  # a quote marker left of an outer item's content ends that item (and those inside it)
+            marker = len(raw) - len(raw.lstrip(' '))
+            while items and items[-1][0] < quote_depth and items[-1][1] > marker:
+                items.pop()
         here = [column for level, column in items if level == quote_depth]
-        top = here[-1] if here else 0
-        relative = expanded[top:] if indent >= top else expanded  # the line as the innermost item sees it
-        starts_block = any(test(text) for text in (expanded, relative) for test in (
+        # The line as each open item it fits in sees it: a block may start at any of their columns.
+        views = [expanded] + [expanded[column:] for column in here if indent >= column]
+        starts_block = any(test(text) for text in views for test in (
             BLOCK_START.match, HEADING_LINE.match, THEMATIC_BREAK.match, FENCE.match, COMMENT_BLOCK.match))
         lazy = bool(paragraph) and not blank and not previous_blank and not starts_block and quote_depth == depth
         if not blank and not lazy:
@@ -206,11 +210,9 @@ def prose(text, unclosed=None):
             continue
         if not blank:
             paragraph.append((number, line))
-        if HEADING_LINE.match(content):
+        if HEADING_LINE.match(content) or THEMATIC_BREAK.match(content):
             yield from flush()
-        if THEMATIC_BREAK.match(content):  # nothing continues after a break: measure the next line afresh
-            yield from flush()
-            previous_blank = True
+            previous_blank = True  # nothing continues a heading or a break: measure the next line afresh
     yield from flush()
     if comment_from and unclosed is not None:
         unclosed.append(comment_from)
