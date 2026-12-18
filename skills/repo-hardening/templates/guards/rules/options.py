@@ -38,6 +38,7 @@ class Pattern:
     files: Tuple[str, ...]  # globs for the files it applies to, e.g. "tests/**/*.py"
     message: str  # what to do instead
     owners: Tuple[str, ...] = ()  # globs for the files allowed to contain it
+    skip: Tuple[str, ...] = ()  # globs for files the repository does not own (vendored, generated)
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,10 @@ def parse(text, where=CONFIG_FILE):
         if key == 'test_command':
             out[key] = None if value is None else tuple(_strings(value, name))
         elif key == 'exclude':
-            out[key] = tuple(_strings(value, name))
+            prefixes = tuple(_path(item, name, root=False) for item in _strings(value, name))
+            if len(set(prefixes)) != len(prefixes):
+                raise ValueError(f'{name}: a prefix is listed twice')
+            out[key] = prefixes
         elif key == 'size_extensions':
             suffixes = frozenset(item if item.startswith('.') else '.' + item
                                  for item in (raw.lower() for raw in _strings(value, name)))
@@ -174,10 +178,13 @@ def glob(pattern):
             if j < 0:
                 raise ValueError(f'{pattern!r}: "[" opens a set that never closes')
             body = ''.join('\\' + char if char in '\\[]^' else char for char in pattern[i + 1 + negate:j])
-            out, i = out + ('[^/' + body + ']' if negate else '(?!/)[' + body + ']'), j + 1
+            out, i = out + '(?!/)[' + ('^' if negate else '') + body + ']', j + 1
         else:
             out, i = out + re.escape(pattern[i]), i + 1
-    return re.compile(out + r'\Z')
+    try:
+        return re.compile(out + r'\Z')
+    except re.error as error:
+        raise ValueError(f'{pattern!r} is not a valid glob: {error}')
 
 
 def _glob(value, name):
@@ -216,7 +223,7 @@ def _patterns(value, name):
         where = f'{name}[{index}]'
         if not isinstance(item, dict):
             raise ValueError(f'{where} must be an object')
-        extra = sorted(set(item) - {'id', 'scope', 'pattern', 'files', 'owners', 'message'} - {k for k in item if k.startswith('_')})
+        extra = sorted(set(item) - {'id', 'scope', 'pattern', 'files', 'owners', 'skip', 'message'} - {k for k in item if k.startswith('_')})
         if extra:
             raise ValueError(f"{where}: unknown key(s) {', '.join(extra)}")
         rule_id = item.get('id')
@@ -235,9 +242,10 @@ def _patterns(value, name):
         files = tuple(_glob(glob_, f'{where}.files') for glob_ in _strings(item.get('files'), f'{where}.files'))
         if not files:
             raise ValueError(f'{where}.files must list at least one glob, e.g. "tests/**/*.py"')
-        owners = item.get('owners', [])
-        if not isinstance(owners, list):
-            raise ValueError(f'{where}.owners must be a list of globs')
-        owners = tuple(_glob(glob_, f'{where}.owners') for glob_ in owners)
-        out.append(Pattern(rule_id, item['scope'], item['pattern'], files, item['message'].strip(), owners))
+        lists = {}
+        for key in ('owners', 'skip'):
+            if not isinstance(item.get(key, []), list):
+                raise ValueError(f'{where}.{key} must be a list of globs')
+            lists[key] = tuple(_glob(glob_, f'{where}.{key}') for glob_ in item.get(key, []))
+        out.append(Pattern(rule_id, item['scope'], item['pattern'], files, item['message'].strip(), **lists))
     return tuple(out)

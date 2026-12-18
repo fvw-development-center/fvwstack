@@ -77,10 +77,24 @@ class SkillsTest(unittest.TestCase):
         symlink(repository.root / '.omp/skills', str(repository.root / '.agent/skills'), self)
         self.assertEqual([path for path, _ in self.found(repository, ('.omp/skills',))], ['.omp/skills'])
 
+    def test_the_skills_folder_and_its_skills_are_real_folders(self):
+        outside = self.repository({'elsewhere/demo/SKILL.md': '# no front matter\n', 'real/skills/ok/SKILL.md': skill('ok')})
+        (outside.root / '.claude').mkdir()
+        symlink(outside.root / '.claude/skills', '../.agent/skills', self)
+        (outside.root / '.agent/skills').mkdir(parents=True)
+        symlink(outside.root / '.agent/skills/demo', '../../elsewhere/demo', self)
+        self.assertEqual([(path, message.split(':')[0]) for path, message in self.found(outside)],
+                         [('.agent/skills/demo', '.agent/skills/demo is a link')])
+        (outside.root / '.agent/skills/demo').unlink()
+        (outside.root / '.agent/skills').rmdir()
+        symlink(outside.root / '.agent/skills', '../real/skills', self)
+        self.assertEqual([path for path, _ in self.found(outside)], ['.agent/skills'])
+
     def test_front_matter_is_read_as_a_yaml_subset(self):
         holds = ['name: demo  # the folder\ndescription: >\n  Use when\n  testing.',
                  "\ufeffname: 'demo'\ndescription: \"Use it.\"", 'name: demo\ndescription:\n  Use when testing.']
-        refused = ['name: demo\ndescription: # omitted', 'name: demo\ndescription: null', 'name: demo\ndescription: " "',
+        refused = ['name: demo\ndescription: "unterminated', 'name: demo\ndescription: []', 'name: demo\ndescription: {}',
+                   'name: demo\ndescription: "a" b', 'name: demo\ndescription: # omitted', 'name: demo\ndescription: null', 'name: demo\ndescription: " "',
                    'name: demo\ndescription: |\n', 'name: demo\ndescription: >\nother: x']
         for body in holds + refused:
             with self.subTest(body=body):

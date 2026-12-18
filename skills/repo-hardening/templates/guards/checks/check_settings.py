@@ -95,7 +95,7 @@ class GuardConfigTest(unittest.TestCase):
                                 generated=now.generated, patterns=now.patterns), history([entry('file-size')]), base=base)
         self.assertEqual([message.split(': loosening')[0] for message in found], [
             'generated dropped b.json', 'layout no longer restricts docs/', 'layout now allows scripts/ in ./',
-            'pattern no-sleep changed its scope, pattern, files or owners', 'skill_harnesses dropped .omp/skills',
+            'pattern no-sleep changed its scope, pattern, files, owners or skip', 'skill_harnesses dropped .omp/skills',
             'skills_folder changed', 'the command that generates api.json changed'])
         removed = parse(json.dumps(dict(base, patterns=[])))[0]
         found = self.found(dict(layout=removed.layout, skill_harnesses=removed.skill_harnesses,
@@ -126,7 +126,11 @@ class GuardConfigTest(unittest.TestCase):
         scope = parse(json.dumps({'patterns': [dict(pattern, scope='code')]}))[0].patterns
         self.assertEqual([m.split(':')[0] for m in self.found(dict(patterns=scope, layout={'': ('src/',)}), before,
                                                               before, base=base)],
-                         ['pattern no-sleep changed its scope, pattern, files or owners'])
+                         ['pattern no-sleep changed its scope, pattern, files, owners or skip'])
+        skip = parse(json.dumps({'patterns': [dict(pattern, skip=['tests/vendor/**'])]}))[0].patterns
+        self.assertEqual([m.split(':')[0] for m in self.found(dict(patterns=skip, layout={'': ('src/',)}), before,
+                                                              before, base=base)],
+                         ['pattern no-sleep changed its scope, pattern, files, owners or skip'])
 
     def test_tightening_layout_skills_generated_and_patterns_needs_no_record(self):
         base = dict(BASE, layout={'.': ['src/', 'scripts/']})
@@ -172,7 +176,9 @@ class SettingsFileTest(unittest.TestCase):
         self.assertEqual((config.test_command, config.size_extensions, config.size_limit, keys),
                          (('npm', 'test'), frozenset({'.ts'}), 500, frozenset({'test_command', 'size_extensions'})))
         self.assertEqual(parse('{"size_extensions": ["ts", ".Go"]}')[0].size_extensions, frozenset({'.ts', '.go'}))
-        for bad in ('[]', '{"size_limit": "500"}', '{"exclude": "vendor/"}', '{"colour": 1}', '{"test_command": [""]}',
+        self.assertEqual(parse('{"exclude": ["./vendor/", "gen\\\\api"]}')[0].exclude, ('vendor', 'gen/api'))
+        for bad in ('[]', '{"size_limit": "500"}', '{"exclude": "vendor/"}', '{"exclude": ["../x"]}',
+                    '{"exclude": ["vendor", "./vendor/"]}', '{"colour": 1}', '{"test_command": [""]}',
                     '{"change_ref": "local-["}', '{"size_extensions": ["src/*.ts"]}',
                     '{"enforced_elsewhere": {"no-debug": []}}', '{"enforced_elsewhere": {"no-debug": ["hook", "a.ts"]}}',
                     '{"enforced_elsewhere": {"no-debug": ["test_command", "a.ts", "b.ts"]}}'):

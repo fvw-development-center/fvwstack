@@ -1,4 +1,5 @@
 import json
+import os
 import shlex
 import sys
 import unittest
@@ -43,15 +44,42 @@ class GeneratedTest(unittest.TestCase):
         self.assertEqual(self.found({'out.bin': b'\xff\n'}, {'out.bin': printer}), [])
         self.assertEqual(len(self.found({'out.bin': b'\xfe\n'}, {'out.bin': printer})), 1)
 
-    def test_a_generator_that_writes_files_is_refused_and_its_rewrite_put_back(self):
+    def test_a_generator_that_writes_is_refused_and_nothing_is_written_back(self):
         writer = (sys.executable, 'gen.py')
+        changed = f'`{shlex.quote(sys.executable)} gen.py` changed '
         repository = self.repository({'gen.py': 'open("out.txt", "w").write("x\\n"); print("x")', 'out.txt': 'HAND\n'})
-        found = self.found(None, {'out.txt': writer}, repository)
-        self.assertEqual([(path, message.split(':')[0]) for path, _, message in found],
-                         [('out.txt', f'`{shlex.quote(sys.executable)} gen.py` changed out.txt')])
-        self.assertEqual((repository.root / 'out.txt').read_text(), 'HAND\n')
-        stray = self.repository({'gen.py': 'open("other.txt", "w").write("x"); print("x")', 'out.txt': 'x\n'})
-        self.assertIn('changed other.txt', self.found(None, {'out.txt': writer}, stray)[0][2])
+        self.assertTrue(self.found(None, {'out.txt': writer}, repository)[0][2].startswith(changed + 'out.txt: '))
+        deleter = self.repository({'gen.py': 'import os; os.remove("out.txt"); print("x")', 'out.txt': 'x\n'})
+        self.assertTrue(self.found(None, {'out.txt': writer}, deleter)[0][2].startswith(changed + 'out.txt: '))
+        dirty = self.repository({'gen.py': 'open("src.txt", "w").write("gen"); print("x")', 'out.txt': 'x\n',
+                                 'src.txt': 'base', 'tools/other': 'keep'})
+        dirty.commit()
+        dirty.write({'src.txt': 'local edit'})
+        self.assertTrue(self.found(None, {'out.txt': writer}, dirty)[0][2].startswith(changed + 'src.txt: '))
+        remover = self.repository({'gen.py': 'import os; os.remove("tools/other"); print("x")', 'out.txt': 'x\n',
+                                   'tools/other': 'untracked'})
+        self.assertTrue(self.found(None, {'out.txt': writer}, remover)[0][2].startswith(changed + 'tools/other: '))
+        linker = self.repository({'out.txt': 'x\n', 'tools/other': 'keep',
+                                  'gen.py': 'import os; os.remove("out.txt"); os.symlink("tools/other", "out.txt"); print("x")'})
+        if hasattr(os, 'symlink') and sys.platform != 'win32':
+            self.assertTrue(self.found(None, {'out.txt': writer}, linker)[0][2].startswith(changed + 'out.txt: '))
+            self.assertEqual((linker.root / 'tools/other').read_text(), 'keep')
+
+    def test_a_generator_that_times_out_is_reported_with_what_it_wrote(self):
+        import rules.generated as generated
+        self.addCleanup(setattr, generated, 'TIMEOUT', generated.TIMEOUT)
+        generated.TIMEOUT = 1
+        repository = self.repository({'gen.py': 'import time; open("out.txt", "w").write("x"); time.sleep(30)',
+                                      'out.txt': 'HAND\n'})
+        found = self.found(None, {'out.txt': (sys.executable, 'gen.py')}, repository)
+        shown = f'`{shlex.quote(sys.executable)} gen.py` '
+        self.assertEqual([message[len(shown):].split(':')[0] for _, _, message in found],
+                         ['changed out.txt', 'ran longer than 1s'])
+
+    def test_a_missing_folder_is_part_of_the_command_to_regenerate(self):
+        self.assertEqual(self.found({}, {'docs/cli ref.md': PRINT})[0][2],
+                         f"missing: generate it with `mkdir -p docs && {SHOWN} > 'docs/cli ref.md'` (POSIX shell) "
+                         'and commit it')
 
     def test_the_file_is_a_regular_file_git_sees(self):
         ignored = {'.gitignore': 'out.txt\n', 'out.txt': 'a\nb\n'}

@@ -3,9 +3,11 @@
 `generated` in guards/config.json maps a file to the command (an argv, run from the root with no shell)
 that prints it to stdout. The file must be a regular file Git does not ignore. Its bytes are read
 before the command runs and compared with the output, with CRLF read as LF. The command must write
-nothing: one that changes the working tree is a breach, and a generated file it rewrote is put
-back. Wrap pipelines in a script of the repository. `exclude` does not apply.
+nothing: any path Git sees that it adds, deletes or changes is a breach. The rule never writes:
+it does not undo what a generator wrote, so a generator that writes is fixed, not rerun. Wrap
+pipelines in a script of the repository. `exclude` does not apply.
 """
+import hashlib
 import os
 import shlex
 import subprocess
@@ -23,9 +25,21 @@ def first_difference(left, right):
     return min(len(a), len(b)) + 1
 
 
-def status(root):
-    """The working tree's changes, tracked and untracked, as Git reports them."""
-    return set(git(root, 'status', '--porcelain', '-z', '--untracked-files=all', '--', '.').stdout.split(b'\0'))
+def fingerprint(context):
+    """{path: what it is} for every path Git sees, ignored files left out: a file's hash, a link's target."""
+    out = {}
+    for rel in repository_paths(context, honor_exclude=False):
+        path = context.root / rel
+        try:
+            if path.is_symlink():
+                out[rel] = ('link', os.readlink(path))
+            elif path.is_file():
+                out[rel] = ('file', hashlib.sha256(path.read_bytes()).hexdigest())
+            else:
+                out[rel] = ('other',)
+        except OSError as error:
+            out[rel] = ('unreadable', str(error))
+    return out
 
 
 def placement(context, rel, visible):
@@ -44,11 +58,15 @@ def placement(context, rel, visible):
 def checked(context):
     root, items = context.root, sorted(context.config.generated.items())
     visible = set(repository_paths(context, honor_exclude=False))
-    files = {rel: (root / rel).read_bytes() for rel, _ in items if placement(context, rel, visible) is None}
+    problems = {rel: placement(context, rel, visible) for rel, _ in items}  # judged before any generator runs
+    files = {rel: (root / rel).read_bytes() for rel, problem in problems.items() if problem is None}
+    after = None
     for rel, argv in items:
         path, command = root / rel, ' '.join(shlex.quote(part) for part in argv)
-        regenerate = f'`{command} > {shlex.quote(rel)}` (POSIX shell)'
-        problem = placement(context, rel, visible)
+        parent = os.path.dirname(rel)
+        make = f'mkdir -p {shlex.quote(parent)} && ' if parent and not (root / parent).is_dir() else ''
+        regenerate = f'`{make}{command} > {shlex.quote(rel)}` (POSIX shell)'
+        problem = problems[rel]
         if problem == 'missing':
             yield path, 1, f'missing: generate it with {regenerate} and commit it'
             continue
@@ -58,22 +76,23 @@ def checked(context):
         resolved = program(list(argv), root)
         if resolved is None:
             raise GuardError(f'generated: program not found for {rel}: {argv[0]} (install it, or fix guards/config.json)')
-        before = status(root)
+        before = after or fingerprint(context)
         try:
             result = subprocess.run(resolved, cwd=root, capture_output=True, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
-            yield path, 1, f'`{command}` ran longer than {TIMEOUT}s: make the generator faster'
-            continue
+            result = None
         except OSError as error:
             raise GuardError(f'generated: cannot run {argv[0]} for {rel}: {error}')
-        rewrote = sorted(other for other, raw in files.items() if (root / other).read_bytes() != raw)
-        for other in rewrote:
-            (root / other).write_bytes(files[other])
-        changed = status(root) - before
-        if changed or rewrote:
-            shown = sorted({entry[3:].decode('utf-8', errors='replace') for entry in changed if entry} | set(rewrote))
-            yield path, 1, (f"`{command}` changed {', '.join(shown)}: a generator listed in generated prints the "
-                            'file to stdout and writes nothing (generated files it rewrote were put back)')
+        after = fingerprint(context)
+        changed = sorted(other for other in set(before) | set(after) if before.get(other) != after.get(other))
+        if changed:
+            shown = ', '.join(changed[:5]) + (f' and {len(changed) - 5} more' if len(changed) > 5 else '')
+            yield path, 1, (f'`{command}` changed {shown}: a generator listed in generated prints the file to stdout '
+                            'and writes nothing; this rule does not undo its writes, so check git status')
+        if result is None:
+            yield path, 1, f'`{command}` ran longer than {TIMEOUT}s: make the generator faster'
+            continue
+        if changed:
             continue
         if result.returncode:
             tail = result.stderr.decode('utf-8', errors='replace').strip().splitlines()[-3:]
@@ -84,7 +103,7 @@ def checked(context):
         if actual != expected:
             yield path, first_difference(actual, expected), (
                 f'differs from the output of `{command}`: regenerate it with {regenerate} and commit both; '
-                'never edit it by hand')
+                'never edit it by hand' + ('' if expected else ' (the command printed nothing: it must print the file)'))
 
 
 RULES = (

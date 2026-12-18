@@ -59,8 +59,9 @@ def loosened(before, now, registered=EXCLUDE_READERS):
         if pattern.id not in current:
             yield pattern.id, f'pattern {pattern.id} was removed'
         elif (current[pattern.id].scope, current[pattern.id].pattern, current[pattern.id].files,
-              current[pattern.id].owners) != (pattern.scope, pattern.pattern, pattern.files, pattern.owners):
-            yield pattern.id, f'pattern {pattern.id} changed its scope, pattern, files or owners'
+              current[pattern.id].owners, current[pattern.id].skip) != (
+                pattern.scope, pattern.pattern, pattern.files, pattern.owners, pattern.skip):
+            yield pattern.id, f'pattern {pattern.id} changed its scope, pattern, files, owners or skip'
     if now.test_command != before.test_command:  # null (not set up) and [] (no product tests) differ too
         yield 'guard-config', 'test_command changed (runtime rules and the product tests run through it)'
 

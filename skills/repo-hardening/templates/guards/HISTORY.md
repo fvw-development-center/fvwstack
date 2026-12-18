@@ -6,7 +6,7 @@ The `guard-history` rule refuses a rule without a complete entry, an entry witho
 
 A change is named by its PR (`#12`), merge request (`!12`), commit, tracker id (`OPS-12`), or `local-<name>` where there is no hosting or the PR does not exist yet.
 
-Each pattern in `patterns` in `guards/config.json` is a rule of its own and needs its own entry here, with the scope the pattern declares; removing a pattern moves its entry to Retired with a `Retired:` record in the same change. A kit rule you do not configure is retired the same way, not given an invented incident.
+Each pattern in `patterns` in `guards/config.json` is a rule of its own and needs its own entry here, with the scope the pattern declares; removing a pattern moves its entry to Retired with a `Retired:` record in the same change. A kit rule you do not configure is retired the same way, not given an invented incident; to configure it later, restore its module, check and registration and move its entry back to Active.
 
 The kit's own entries below ship with placeholders, and the runner refuses them until you fill them in: the change that adopts the kit, the date, and what made each rule worth having in this repository. To leave out a rule, remove it from `guards/rules/__init__.py`, delete its module and its check in `guards/checks/`, and record it under Retired, in the same change. `guard-history` is always kept.
 
@@ -38,7 +38,7 @@ The kit's own entries below ship with placeholders, and the runner refuses them 
 - **Added:** #PR, YYYY-MM-DD
 - **Prevents:** skills that one harness sees and another does not, skills without a name or description, and stale links.
 - **Incident:** <the skill an agent never saw, or the copy that drifted>
-- **Comply:** put each skill in its own folder in the skills folder (default `.agent/skills/`) with a SKILL.md whose front matter gives `name:` (the folder name) and `description:`, and link it into each harness folder in `skill_harnesses` with a relative link, e.g. `ln -s ../../.agent/skills/<name> .claude/skills/<name>`, or make the harness folder one relative link to the skills folder.
+- **Comply:** put each skill in its own folder in the skills folder (default `.agent/skills/`) with a SKILL.md (a real file, not a link) whose front matter gives `name:` (the folder name) and `description:` as plain, quoted or block (`|`, `>`) text, and link it into each harness folder in `skill_harnesses` with a relative link, e.g. `ln -s ../../.agent/skills/<name> .claude/skills/<name>`, or make the harness folder one relative link to the skills folder.
 
 ### generated-files-current
 - **Scope:** code

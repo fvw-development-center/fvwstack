@@ -21,12 +21,16 @@ NULL = ('', '~', 'null', 'Null', 'NULL')
 
 
 def scalar(raw):
-    """A one-line YAML scalar as text: quotes removed, a trailing # comment dropped, null read as ''."""
+    """A one-line YAML scalar as text: quotes removed, a trailing # comment dropped, null read as ''.
+
+    Anything outside the subset (an unclosed quote, text after the closing quote, a list or a map)
+    reads as '', so a name or description written that way is refused rather than guessed."""
     if raw[:1] in ('"', "'"):
         end = raw.find(raw[0], 1)
-        return (raw[1:end] if end > 0 else raw[1:]).strip()
+        rest = raw[end + 1:].strip() if end > 0 else None
+        return raw[1:end].strip() if rest is not None and (not rest or rest.startswith('#')) else ''
     value = '' if raw.startswith('#') else re.split(r'[ \t]#', raw, maxsplit=1)[0].strip()
-    return '' if value in NULL else value
+    return '' if value in NULL or value[:1] in ('[', '{') else value
 
 
 def front_matter(text):
@@ -91,15 +95,21 @@ def skill_problems(context, paths, names):
             yield skill, 1, 'front matter description: says when to use the skill; harnesses list skills by it'
 
 
+def linked(root, rel):
+    """Whether the path or a folder above it, below the root, is a link."""
+    parts = rel.split('/')
+    return any(os.path.islink(root.joinpath(*parts[:end])) for end in range(1, len(parts) + 1))
+
+
 def harness_problems(context, paths, names, harness):
     config, root = context.config, context.root
     place = root / harness
     whole = os.path.relpath(config.skills_folder, os.path.dirname(harness) or '.').replace(os.sep, '/')
     if place.is_symlink():
-        if harness in paths and link_text(place) == whole and place.is_dir():
+        if harness in paths and link_text(place) == whole and place.is_dir() and not linked(root, config.skills_folder):
             return
         yield place, 1, (f'{harness} is a link, but not the relative link {whole} to {config.skills_folder}/: '
-                         f'replace it with `ln -s {shlex.quote(whole)} {shlex.quote(harness)}`')
+                         f'replace it with `rm {shlex.quote(harness)} && ln -s {shlex.quote(whole)} {shlex.quote(harness)}`')
         return
     present = children(paths, harness)
     for name in names:
@@ -121,8 +131,17 @@ def harness_problems(context, paths, names, harness):
 
 
 def checked(context):
+    folder = context.config.skills_folder
+    if linked(context.root, folder):
+        yield context.root / folder, 1, (f'{folder} is a link or lies under one: keep the skills in a real folder '
+                                         'of this repository, so the checks below see what harnesses load')
+        return
     paths = set(repository_paths(context, honor_exclude=False))
-    folders = children(paths, context.config.skills_folder)
+    folders = children(paths, folder)
+    for name, is_folder in sorted(folders.items()):
+        if not is_folder and os.path.islink(context.root / folder / name):
+            yield context.root / folder / name, 1, (f'{folder}/{name} is a link: put the skill itself in {folder}/, '
+                                                    'so it is checked')
     names = sorted(name for name, is_folder in folders.items() if is_folder and not name.startswith('.'))
     yield from skill_problems(context, paths, names)
     for harness in context.config.skill_harnesses:
