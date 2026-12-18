@@ -1,0 +1,35 @@
+# GitHub Actions: run the guards and the tests on every pull request and push to the default branch.
+# Copy to .github/workflows/guards.yml. Add the repository's own toolchain setup (Node, Go, JDK...)
+# before the run step, since the runner also runs test_command and any wrapped linters.
+# Actions are pinned to full commit SHAs; update them deliberately.
+name: Guards
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # the ratchets compare with the PR base
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.x'  # the kit needs 3.9 or later
+      # - set up the repository's own toolchain here
+      - name: Guards and tests
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ]; then
+            python3 guards/run.py --base "$BASE"
+          else
+            python3 guards/run.py
+          fi

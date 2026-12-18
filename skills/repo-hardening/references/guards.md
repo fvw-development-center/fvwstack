@@ -1,58 +1,67 @@
 # Guard rules
 
-A guard turns a mistake agents repeat into something a program refuses. It runs before the tests, in the same command, and in CI.
+A guard turns a mistake agents repeat into something a program refuses, in one command that agents run before handing off and CI runs on every pull request. The kit in [templates/guards/](../templates/guards/) implements the runner, three repository rules (`file-size`, `relative-links-resolve`, `guard-history`), a wrapper for the repository's own tools, and tests for each.
 
 ## Qualify the rule
 
 A rule must be all of:
 
-1. **Decidable.** Computed from source (a parsed syntax tree, file layout, file contents) or from behavior counted while a test runs. No heuristics, no network, no clock, and no thresholds tuned so today's code happens to pass.
-2. **Exact.** No false positives on the current repository. If the honest rule has legitimate exceptions, name each one in the rule next to its reason, or let the code declare it at the site (for example a decorator or comment that carries a reason). Never exempt a whole file or folder to silence it.
-3. **Actionable.** The message says what to do instead, not only what is wrong.
+1. **Decidable.** Computed from source (parsed syntax, file layout, file contents) or from behavior counted while tests run. No heuristics, network or clock, and no threshold tuned so today's code happens to pass.
+2. **Exact.** No false positives on the current repository. Legitimate exceptions are named in the rule with their reason, or declared at the site in a form that carries a reason. Never exempt a whole file or folder to silence a rule.
+3. **Actionable.** The message says what to do instead.
 
-If a pattern needs judgment (whether a design is right, whether evidence is meaningful, who has authority), it is not a guard. Send it to review, and say in the PR that it could not be guarded and why.
+Judgment (whether a design is right, who has authority, whether evidence is meaningful) is not a guard. Send it to review, and say in the PR that it could not be guarded and why.
 
-## Kinds of rule
+A text search is rarely exact for code: it misses aliases and matches comments and strings. Parse the code with the language's own tools.
 
-| Scope | Checks | Examples |
+## Where a rule runs
+
+| Rule about | Runs in | Examples |
 |---|---|---|
-| tests (static) | how tests are written | no `sleep`; no helpers named like tests; fixtures only from the support package; paths from the repository root, not `__file__` |
-| runtime | what a test does while it runs | no real external tools (only stubs); no real subprocesses of the program without a declared reason; a cap on subprocess calls unless a budget is declared |
-| code | the structure of the code | files only in allowed folders; layer direction; owners stay pure (no I/O); records parsed only by their repository; no other package's private names; file size |
-| docs | documentation stays true | relative links and anchors resolve; programs named by their current path; every repository skill is discoverable in each harness |
+| One language's code: imports, calls, syntax, dependency direction | That language's linter or analyzer, which parses it correctly | ESLint `no-restricted-imports`/`no-restricted-syntax`, dependency-cruiser (JS/TS); Ruff, import-linter, a small `ast` check (Python); golangci-lint `depguard`, a `go/analysis` pass (Go); Clippy, `cargo-deny` (Rust); ArchUnit (JVM); Roslyn analyzers, NetArchTest (.NET) |
+| The repository: layout, file size, docs, configuration, generated files, the history itself | The kit's `guards/rules/`, in Python, reading files as bytes or text | allowed top-level folders; programs named by their current path; generated files match their generator; links resolve |
+| What tests do while they run | The target's test framework hooks: a per-test counter that fails the test, with an explicit way to declare a budget and its reason | no real external tools or network; a cap on subprocesses; no sleeping (pytest fixtures or `conftest.py`, Jest/Vitest setup files, Go `TestMain`, JUnit extensions) |
 
-Prefer parsing over text search: match the syntax tree for code, the Markdown structure (outside code fences and code spans) for docs.
+Every rule has a history entry wherever it runs. Bring linter rules into the one command in either of two ways:
+
+- **Wrap the tool** with `command_rule(id, scope, forbids, argv)` in `guards/rules/`. The runner runs it from the root and reports each `path:line: message` line it prints as a breach. A missing tool or a failing run with no parseable line is a breach, never a pass.
+- **Run it elsewhere** (an existing lint job, a test hook) and name the rule in `enforced_elsewhere` in `guards/config.py`, mapping its id to the file that configures it. The `guard-history` rule checks that the file exists and names the id, so give the linter rule, or a comment beside it, the same id.
+
+The kit's static rules run before any test. Runtime rules run inside the target's tests, so the runner reaches them through `test_command`.
 
 ## Prove each rule
 
-For every rule, add a test that shows at least one breach it catches and one near miss it accepts. For code rules, introduce the defect into a temporary copy of the repository and assert the exact breach (path, line, message). Keep shared helpers for these tests in a support module, not in a test module.
+Show at least one breach the rule catches and one near miss it accepts. Test kit rules in `guards/tests/` against a throwaway Git repository (see `tests/support.py`); test linter rules with the linter's own test mechanism, or with a fixture file the wrapped rule must flag. The runner runs the kit's tests on every run, independently of `test_command`.
 
 ## Fix the repository in the same change
 
-Run the rule on the repository before merging. Fix every existing breach in the same PR, or declare each legitimate exception with its reason. Never merge a rule the repository breaks.
+Run the rule on the repository before merging. Fix every breach in the same PR, or declare each legitimate exception with its reason. Never merge a rule the repository breaks.
 
-When there are too many existing breaches to fix at once, use a **ratchet**:
+When there are too many breaches to fix at once, use a **ratchet**:
 
-1. Record today's breaches in a committed baseline (for example `path: count`).
-2. The rule refuses anything not in the baseline, and any entry that grows.
-3. The rule also fails when an entry shrinks or disappears without the baseline being updated, so the baseline can only go down and is never stale.
-4. When the baseline is empty, delete it and make the rule strict in its own PR.
+1. Commit a baseline of today's breaches, keyed by identity: the path for a size limit, the `(importer, imported)` pair for a dependency rule. Counts alone can hide a new breach behind a fixed one.
+2. The rule refuses any breach not in the baseline and asks to remove entries that no longer apply, so the baseline stays exact.
+3. With `--base`, the rule compares the baseline with the base revision and refuses new keys and increases. Only that comparison proves the baseline shrinks: a local run without a base checks freshness only. CI passes the PR base.
+4. Never delete the baseline file. An empty baseline means the rule is strict, and keeping the file means a deleted baseline is refused rather than silently resetting the ratchet. The first baseline (the base has none) is accepted; review it in that PR.
+5. A file or module that moves keeps its breach as a new key, which the ratchet refuses: fix the breach as part of the move rather than carrying it.
+
+`file-size` in the kit implements this for file sizes. Copy its shape for other ratchets.
 
 ## The history file
 
-Every rule has an entry under **Active**:
+`guards/HISTORY.md` has one `## Active` section followed by one `## Retired` section. Each rule has one entry:
 
 ```markdown
 ### rule-id
-- **Scope:** tests | runtime | code | docs
-- **Added:** #PR, YYYY-MM-DD
+- **Scope:** code | tests | docs | repo | runtime
+- **Added:** #12, 2026-01-31
 - **Prevents:** the pattern the rule makes impossible.
 - **Incident:** what happened that made the rule worth having (or "preventive", and why).
 - **Comply:** what to do instead, and how to declare an exception if one is allowed.
 ```
 
-A test compares rule ids in the registry with the headings under Active and fails on any difference. Retiring a rule moves its entry to **Retired** with the PR and the reason. Entries are never deleted. Read the history before adding a rule, to extend an existing one instead of duplicating it.
+A retired entry moves to Retired and adds `- **Retired:** #34, 2026-03-01, the reason.` The `guard-history` rule refuses: missing or placeholder fields, an unknown scope, an id in both sections or twice, an Active entry without a rule (registered or in `enforced_elsewhere`), a rule without an Active entry, and, with `--base`, any entry present at the base and missing now. Read the history before adding a rule, so you extend an existing one instead of duplicating it.
 
 ## Never weaken a guard silently
 
-Do not delete, loosen or bypass a rule to make a change pass; fix the change. If a rule is wrong, change it in its own reviewed PR, with its history entry updated. Every declared exception carries a reason a reviewer can check.
+Do not delete, loosen or bypass a rule, or raise a baseline, to make a change pass; fix the change. If a rule is wrong, change it in its own reviewed PR with its history entry updated. Every declared exception carries a reason a reviewer can check.

@@ -1,91 +1,101 @@
 ---
 name: repo-hardening
-description: Use when a repository built mostly by agents ("vibe coded") needs durable structure, when agents keep reintroducing the same mistakes, or when planning how to make a codebase safe for agents to change. Covers a fast trusted test loop, deterministic guard rules with a recorded history, an agent router (AGENTS.md), one owner per rule, decision records, independent review and end-to-end verification.
+description: Use when asked to give a repository durable, machine-enforced structure because agents keep reintroducing the same kinds of mistakes across it, or to plan that work. Repository-wide only; not for fixing one bug, a security audit, or a style pass. Works for any language.
 ---
 
 # Repo hardening
 
-Move a repository from "whatever the last agent wrote" to structure that a machine enforces. The governing principle is: **judgment stays with people and models; mechanics go into tooling.** Each time an agent is corrected, ask whether a program could have refused the mistake. If it could, encode it, record why, and never weaken it to let a change through.
+Move a repository from "whatever the last agent wrote" to structure that a machine enforces and that agents can navigate. The governing principle: **judgment stays with people and models; mechanics go into tooling.** When an agent is corrected, ask whether a program could have refused the mistake. If it could, encode it, record why, and never weaken it to let a change through.
 
-Work in the order below. Each phase depends on the one before it: guards are useless without a fast suite, and a refactor is unsafe without guards that hold its boundaries. Do one concern per pull request, and merge only after every CI check passes.
+## Operating mode
 
-## 0. Assess before changing anything
+- **Plan first, in chat.** Assess the repository (step 0) and return a scoped plan. Do not change, publish or delete anything until the user agrees to the plan.
+- **Each outward step needs its own authorization:** creating issues, commits, pushes, pull requests, merges, CI or branch-protection changes, and anything that touches shared services. Approval of the plan is not approval to merge.
+- **Report gates you cannot close as pending.** A missing CI provider, admin permission, second model or test suite is reported with the step that would close it. Never claim a gate is enforced until you have seen it refuse a failing change.
+- **Clean up only what this work created:** its branches, worktrees, scratch environments and background agents.
 
-Read the repository and record its current state in an issue, not in the repository:
+## The target repository's language
 
-- How tests run, how long they take, whether they pass, whether CI runs them, and what makes them slow (real processes, network, sleeps, repeated subprocesses).
-- The mistakes agents repeat. Look in recent fixes, review comments and reverted changes for patterns such as files dropped in the wrong place, the same rule re-implemented in several places, paths computed relative to the current file, or tests that start real tools.
-- Where each kind of thing lives today, and where docs contradict each other or the code.
-- The largest files, and any rule (validation, authority, state transition) implemented in more than one place.
+The kit's runner and repository rules are Python (3.9+, standard library only) and Git, because they check files, layout and history, which look the same in any language. The target repository need not be Python and must not be treated as if it were:
 
-Propose the phases that apply, with one PR per step, and get agreement before starting. Skip a phase only when the repository already meets its done criteria.
+- Enforce rules about one language's code in that language's own linter or analyzer, wrapped into the runner or recorded in the history ([references/guards.md](references/guards.md#where-a-rule-runs)).
+- Use the target's own test runner, fixture conventions and directory layout. Do not impose Python's.
+- If Python is not acceptable in the target's toolchain, port the runner's contract to the target's language instead: one command, rules with id/scope/message, a history file with a consistency check, and ratchets compared with the PR base.
 
-## 1. A fast, trusted change loop
+## 0. Assess
 
-Nothing else holds if checks are slow, flaky or ignored.
+Read the repository and record, in your plan, with evidence:
 
-1. Make the suite pass. Fix the failing tests or the code; never delete a test to get green without saying why in the PR.
-2. Run it in CI on every pull request and every push to the default branch. Pin third-party actions by commit SHA, and test the minimum supported runtime version.
-3. Make it fast. Measure first (per-test durations, subprocess and network counts), then remove the cause: run the program in-process instead of spawning it, load only what a test needs, replace real external tools with stubs, run tests in parallel, and give a test that legitimately needs more an explicit, declared budget.
-4. Organize tests to mirror the code's structure. Shared fixtures live in one support package that test modules import; test modules never import each other.
+- Languages, build and test tooling, and existing linters or checks.
+- Hosting and CI: what exists, whether you can see a failing check block a merge, and who can change that.
+- How tests run, how long they take, whether they pass, what they really exercise, and what makes them slow.
+- The mistakes agents repeat, from recent fixes, reverts and review comments.
+- Where each kind of thing lives, who consumes paths (packaging, installers, other repositories, deploy scripts), and where docs contradict each other or the code.
+- Rules implemented in more than one place, and file sizes against the repository's own distribution.
 
-**Done when** the whole suite runs in minutes locally and in CI, and merges are gated on green checks.
+Propose only the steps the evidence supports, each with its prerequisites and a check that shows it is done. For a small repository the right plan may be a passing test command, one or two guards and a short AGENTS.md; do not add a handbook, a size limit or a migration without a problem that calls for it.
 
-## 2. Deterministic guards
+## Steps
 
-This is the biggest lever. Create one home for the rules (for example `guards/`) with a runner that checks every rule and then runs the tests, so there is one command to run before handing off. Follow [references/guards.md](references/guards.md) for the rule criteria, the history file, ratchets and declared exceptions.
+Each step lists what it needs first. Steps whose prerequisites hold may run in parallel; the order below is the usual one, not a requirement. One concern per pull request. Guard rules, decision records and review apply from the first change, not only after their own step.
 
-For a quick start, copy [templates/guards/](templates/guards/) to the repository root, set `TEST_COMMAND` in `run.py`, adapt or delete the example rules in `rules.py` and their entries in `HISTORY.md`, and make CI run `python3 guards/run.py`. The runner needs only Python 3.9+, and its rules can check sources in any language. If the repository already has a lint or check framework, put the rules there instead and keep the history file and its consistency test.
+### 1. A trusted change loop
 
-A rule qualifies only if it is **decidable** (computed from source, layout or counted runtime behavior, with no heuristics), **exact** (no false positives on the current repository) and **actionable** (its message says what to do instead). Anything that needs judgment goes to review (phase 6), not to a textual rule.
+Needs: nothing. Done when one command runs the checks in a time the team accepts, CI runs it, and you have seen a failing check block a merge (or reported that gate as pending).
 
-Each rule gets an entry in a history file (for example `guards/HISTORY.md`): what it prevents, the incident that motivated it and how to comply. A test fails when a rule and its entry disagree. Retired rules move to a Retired section with the reason; entries are never deleted.
+- **No tests yet:** first capture current behavior through the public surface (a CLI call, an HTTP request, a library entry point): one success and one failure for each behavior that matters.
+- **Failing tests:** fix the code or the test; never delete a test to get green without saying why.
+- **CI:** run the command on every pull request and push to the default branch, pin third-party actions by commit SHA, and test the minimum supported runtime. [templates/ci/guards.yml](templates/ci/guards.yml) is a starting point for GitHub Actions.
+- **Speed without losing coverage:** measure first (durations, process and network counts). Replace a real process, service or tool with an in-process call or a stub only where the boundary is not what the test is about; keep tests that exercise entry points, environment, crashes and concurrency for real. Before switching a test to the fast path, run both and compare results. Check that tests exercise the candidate revision (the working tree, not an installed or committed copy).
+- **Structure:** follow the target language's conventions for test layout and shared fixtures; compare discovered test counts before and after any reorganization.
 
-Then make it a standing obligation. Add a short repository skill or an AGENTS.md rule: when you fix slop, add the guard in the same change, and never delete, loosen or bypass a guard to make a change pass.
+### 2. Deterministic guards
 
-**Done when** the runner and CI enforce the first rules (start with the mistakes the assessment found most often), and the history file and its consistency test exist.
+Needs: a command that runs (it can come before CI and before the suite is fast; one cheap guard early is fine). Done when the runner enforces the first rules, each with a history entry, their tests, and CI comparing ratchets with the PR base.
 
-## 3. A layout agents can navigate
+- Copy [templates/guards/](templates/guards/) to `guards/` at the target root and set it up in `guards/config.py`: `test_command`, `exclude` for vendored or generated paths, and the source extensions. Choose `size_limit` from the repository's own file-size distribution, or drop the size rule if large files are not a problem there.
+- Fill in `guards/HISTORY.md`: the runner refuses its placeholders until each kept rule records the adopting PR, date and incident. Remove rules you do not adopt, together with their entries.
+- Install [templates/agent-skills/deterministic-guards/](templates/agent-skills/deterministic-guards/SKILL.md) as `.agent/skills/deterministic-guards/SKILL.md` (adjust its relative link to `guards/HISTORY.md` if you place it elsewhere), link it into each harness's skill folder (step 3), and reference it from AGENTS.md. It tells every agent working in the repository how to respond to a refusal and how to add a guard.
+- Start with the mistakes the assessment found most often. [references/guards.md](references/guards.md) covers the criteria, where each kind of rule runs, ratchets and declared exceptions.
 
-Decide where each kind of thing lives and write it down once. A typical split: code, shipped resources, tests, guards, docs for people, and skills for agents working on the repository itself. Move files in dedicated PRs with no behavior change, then guard the layout: allowed top-level folders, what a folder may hold, and programs referred to by their current path. If agents use several harnesses, keep one canonical copy of each repository skill and link it into each harness's discovery folder (for example `.claude/skills/`), with a guard that checks the links.
+If the repository already has a lint or check framework that every contributor runs, put the rules there, keep the history file and its check, and wire both into one command.
 
-**Done when** every file has an obvious home and a guard refuses misplaced files.
+### 3. A navigable layout
 
-## 4. AGENTS.md as a router
+Needs: guards (to hold the layout) and the path inventory from step 0. Done when the allowed placements are written down and a guard refuses a misplaced file in a test fixture.
 
-Make AGENTS.md short and outward-pointing, so an agent loads context progressively: read the router, then only what its task needs. Use [references/agents-router.md](references/agents-router.md) for the shape. Link CLAUDE.md (or any harness-specific file) to it instead of duplicating it.
+- Decide where each kind of thing lives: code, shipped resources, tests, guards, docs for people, and skills for agents working on the repository.
+- Before moving anything, make every path consumer (packaging, installers and updaters, deploy and CI scripts, other repositories, installed clients) able to read the new layout, and release that first if old installations fetch from the default branch. Then move files with no behavior change, and land the layout guards in the same PR.
+- Exercise an upgrade from the old layout and a fresh checkout before merging.
+- Keep one canonical copy of each repository skill (for example `.agent/skills/`) and link it into each harness's discovery folder that the team uses (for example `.claude/skills/`), with a guard or test that the links resolve.
 
-Split the remaining docs by audience: the README for people landing on the repository, a handbook for people operating or installing it, and guides or skills for agents. Plans, audits and analyses belong in issues and PRs, never in the guides. Remove contradictions by giving each fact one home and linking to it. Add guards that relative links and section anchors resolve.
+### 4. AGENTS.md as a router
 
-**Done when** AGENTS.md maps every common task to what to read first, and each fact appears in one document.
+Needs: the layout decided. Done when AGENTS.md routes every common task to what to read first, each harness the team uses is verified to load it, and its links are guarded.
 
-## 5. One owner per rule
+Follow [references/agents-router.md](references/agents-router.md). Split docs by audience, give each fact one home, and keep plans and audits in issues and PRs. For a small repository, one short router that points to the existing commands and docs is enough.
 
-When the same rule is implemented in several places, the copies drift and agents add more. Follow [references/decisions.md](references/decisions.md):
+### 5. One owner per rule
 
-1. Write a short design that names each rule's single owner (a module, aggregate or service) and the dependency direction between layers.
-2. Pin down current behavior with characterization tests, including where copies of a rule have already drifted apart. Settle each divergence explicitly and record it as a decision.
-3. Add the boundaries as ratchets that refuse new violations while existing ones are migrated, then migrate one owner at a time and make each rule strict once its violations reach zero.
-4. Keep owners pure: decisions in one place, I/O at the edges through adapters, and every other surface asks the owner. When another language or surface needs the same vocabulary, generate it from the owner and guard that the generated copy is current.
+Needs: guards and tests that cover the rules to be moved. Done when each migrated rule has one owner, its boundary guard is strict, and every behavior difference found was settled in its own reviewed change.
 
-Apply the same ratchet to large files: a size limit with a baseline that can only shrink, split files by the concept they own (never `part1`/`utils`), then make the limit strict.
+Follow [references/decisions.md](references/decisions.md): characterize the copies, ratchet the boundaries, move one owner at a time without changing behavior, then settle each divergence separately with a decision record and a regression test. Keep verifiers independent: a test or verifier never asks the production owner for its expected answer.
 
-**Done when** each rule has one owner, the boundary guards are strict, and no file exceeds the limit.
+### 6. Decisions and review (from the first change)
 
-## 6. Decisions, and review for what guards cannot decide
+- Write a decision record whenever a reviewer could reasonably have chosen differently ([references/decisions.md](references/decisions.md#decision-records)).
+- For changes to authority, permissions, recovery, eligibility or publication, run the ownership review in [references/decisions.md](references/decisions.md#ownership-review) and put its verdict and evidence in the PR.
+- Get an independent review from a different model or harness than the one that wrote the change, if one is available. Fix each finding or rebut it with evidence. If findings repeat without converging, or no independent reviewer exists, report the open gate to the user rather than looping.
 
-- Keep a decision-record folder (ADRs). Write a record whenever a reviewer could reasonably have chosen differently. Records are numbered, dated and append-only; a changed decision supersedes the old record. This lets agents make decisions without losing them.
-- For changes to authority, permissions, recovery, eligibility or publication, require a review against a written checklist or skill, and include its verdict in the PR.
-- Get an independent review from a different model or harness than the one that wrote the change. Fix every finding it raises or rebut it with evidence, and repeat until it approves. Expect fixes to introduce new mistakes; that is what the next round is for.
+### 7. End-to-end verification
 
-## 7. End-to-end verification
+Needs: a system that runs as a whole, and the user's approval of where it runs. Done when each scenario has a recorded pass, fail or inconclusive result on a named revision, and each finding is an issue, a fix with a guard or test, or a decision record.
 
-Once the system is something agents run or users rely on, exercise it as a whole outside the repository: a disposable environment, realistic scenarios, faults injected at the points that matter, and a structured report whose dimensions are status values, with the evidence kept outside commits. Turn each finding into an issue, then into a fix plus a guard, test or decision record. Re-run the scenario that found it.
+Follow [references/verification.md](references/verification.md): an approved candidate, an isolated environment, authorized faults and stop conditions, an expected outcome, and observation that does not trust the system's own report.
 
-## Working discipline throughout
+## Working discipline
 
-- One concern per PR, from a branch or worktree. Track plans as issues and link the PR to its issue.
-- Merge only on green CI, gating the merge command on the check's success.
-- Before handing off, run the full runner, not only the tests near the change.
-- Clean up after yourself: worktrees, merged branches, background agents and temporary environments.
-- Report which guards you added, extended or retired, and any slop you found but could not guard.
+- One concern per PR, from a branch or worktree; track plans as issues once the user authorizes them.
+- Merge only after checks pass, and only with the user's authorization.
+- Run the full command before handing off, not only the checks near the change.
+- Report which guards you added, extended or retired, which gates are still pending, and any slop you found but could not guard.
