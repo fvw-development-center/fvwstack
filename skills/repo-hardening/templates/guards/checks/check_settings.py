@@ -112,6 +112,10 @@ class GuardConfigTest(unittest.TestCase):
                          ['exclude gained junk/' + NEEDS.format('relative-links-resolve')])
         self.assertEqual(self.found(dict(exclude=('junk/',)), size_only, rules=(('layout', 'repo'),)), [])
 
+    def test_a_prefix_an_earlier_kit_never_matched_is_new_when_written_canonically(self):
+        self.assertEqual(self.found(dict(exclude=('src',)), history([entry('file-size')]), base=dict(BASE, exclude=['./src/'])),
+                         ['exclude gained src' + NEEDS.format('file-size')])
+
     def test_retiring_a_rule_in_the_change_records_its_loosening(self):
         pattern = {'id': 'no-sleep', 'scope': 'tests', 'pattern': 'sleep', 'files': ['tests/**'], 'message': 'wait'}
         base = dict(BASE, patterns=[pattern], layout={'.': ['src/']})
@@ -176,9 +180,10 @@ class SettingsFileTest(unittest.TestCase):
         self.assertEqual((config.test_command, config.size_extensions, config.size_limit, keys),
                          (('npm', 'test'), frozenset({'.ts'}), 500, frozenset({'test_command', 'size_extensions'})))
         self.assertEqual(parse('{"size_extensions": ["ts", ".Go"]}')[0].size_extensions, frozenset({'.ts', '.go'}))
-        self.assertEqual(parse('{"exclude": ["./vendor/", "gen\\\\api"]}')[0].exclude, ('vendor', 'gen/api'))
+        self.assertEqual(parse('{"exclude": ["vendor/", "gen/api"]}')[0].exclude, ('vendor', 'gen/api'))
+        self.assertEqual(parse('{"exclude": ["./vendor/", "gen\\\\api", "src"]}', base=True)[0].exclude, ('src',))
         for bad in ('[]', '{"size_limit": "500"}', '{"exclude": "vendor/"}', '{"exclude": ["../x"]}',
-                    '{"exclude": ["vendor", "./vendor/"]}', '{"colour": 1}', '{"test_command": [""]}',
+                    '{"exclude": ["vendor", "vendor/"]}', '{"exclude": ["./vendor/"]}', '{"exclude": ["gen\\\\api"]}', '{"colour": 1}', '{"test_command": [""]}',
                     '{"change_ref": "local-["}', '{"size_extensions": ["src/*.ts"]}',
                     '{"enforced_elsewhere": {"no-debug": []}}', '{"enforced_elsewhere": {"no-debug": ["hook", "a.ts"]}}',
                     '{"enforced_elsewhere": {"no-debug": ["test_command", "a.ts", "b.ts"]}}'):

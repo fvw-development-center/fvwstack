@@ -2,7 +2,7 @@
   "_about": "This repository's guard settings. Keys starting with _ are comments; defaults are in rules/options.py. With --base, guard-config refuses loosening any value unless HISTORY.md records why.",
   "_test_command": "The repository's own tests, run from its root after the guards and their checks, as a list, e.g. [\"npm\", \"test\"], [\"go\", \"test\", \"./...\"], [\"./gradlew\", \"test\"]. null stops the runner until it is set; [] runs no product tests (say why here).",
   "test_command": null,
-  "_exclude": "Path prefixes the repository does not own (vendored or generated code). file-size skips them and relative-links-resolve checks no links in them (links may still point into them); other rules ignore exclude. A new prefix needs a Changed record in both rules' entries. Git-ignored files are never checked.",
+  "_exclude": "Path prefixes the repository does not own (vendored or generated code), written from the root with forward slashes, e.g. \"vendor/\". file-size skips them and relative-links-resolve checks no links in them (links may still point into them); other rules ignore exclude. A new prefix needs a Changed record in both rules' entries. Git-ignored files are never checked.",
   "exclude": [],
   "_size_limit": "Lines a source file may hold. Choose it from this repository's own distribution and record why in HISTORY.md.",
   "size_limit": 500,
@@ -16,6 +16,6 @@
   "skill_harnesses": [],
   "_generated": "generated-files-current rule: a checked-in generated file (regular, not ignored) mapped to the command that prints it to stdout and writes nothing (writes are reported, never undone), as a list run from the root with no shell, e.g. {\"docs/cli.md\": [\"./scripts/cli-docs\"]}.",
   "generated": {},
-  "_patterns": "Pattern rules, each a rule of its own with its own HISTORY.md entry: [{\"id\": \"no-sleep-in-tests\", \"scope\": \"tests\", \"pattern\": \"\\\\btime\\\\.sleep\\\\(\", \"files\": [\"tests/**/*.py\"], \"owners\": [\"tests/support/**\"], \"message\": \"wait for the condition itself\"}]. Optional \"skip\": globs for vendored or generated files the repository does not own. Globs are root-relative in the kit dialect (* ? [set] within a folder, ** across folders), and each files glob must match at least one file. Matching is line by line and lexical; prefer the language's linter where it has the rule.",
+  "_patterns": "Pattern rules, each a rule of its own with its own HISTORY.md entry: [{\"id\": \"no-sleep-in-tests\", \"scope\": \"tests\", \"pattern\": \"\\\\btime\\\\.sleep\\\\(\", \"files\": [\"tests/**/*.py\"], \"owners\": [\"tests/support/**\"], \"message\": \"wait for the condition itself\"}]. An id is never one of the kit's rule ids. Optional \"skip\": globs for vendored or generated files the repository does not own; a broad glob such as **/*.py also needs \"guards/checks/**\" there, whose fixtures hold text written to match patterns. Globs are root-relative in the kit dialect (* ? [set] within a folder, ** across folders), and each files glob must match at least one file. Matching is line by line and lexical; prefer the language's linter where it has the rule.",
   "patterns": []
 }

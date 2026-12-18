@@ -33,8 +33,8 @@ def fingerprint(context):
         try:
             if path.is_symlink():
                 out[rel] = ('link', os.readlink(path))
-            elif path.is_file():
-                out[rel] = ('file', hashlib.sha256(path.read_bytes()).hexdigest())
+            elif path.is_file():  # content and the executable bit, which Git records
+                out[rel] = ('file', hashlib.sha256(path.read_bytes()).hexdigest(), bool(path.stat().st_mode & 0o100))
             else:
                 out[rel] = ('other',)
         except OSError as error:
@@ -43,23 +43,32 @@ def fingerprint(context):
 
 
 def placement(context, rel, visible):
-    path = context.root / rel
+    """(problem or None, the file's bytes when it has none)."""
+    path, parts = context.root / rel, rel.split('/')
+    if any(os.path.islink(context.root.joinpath(*parts[:end])) for end in range(1, len(parts) + 1)):
+        return 'is a link or lies under one: a generated file is a regular file in the repository', None
     if not os.path.lexists(path):
-        return 'missing'
-    if os.path.realpath(path) != os.path.join(os.path.realpath(context.root), *rel.split('/')):
-        return 'is a link or lies under one: a generated file is a regular file in the repository'
+        return 'missing', None
     if not path.is_file():
-        return 'is not a file: list each generated file in generated'
+        return 'is not a file: list each generated file in generated', None
     if rel not in visible:
-        return 'is ignored by Git, so a fresh checkout has none: commit it, or remove it from generated'
-    return None
+        return 'is ignored by Git, so a fresh checkout has none: commit it, or remove it from generated', None
+    try:
+        return None, path.read_bytes()
+    except OSError as error:
+        return f'cannot be read ({error.strerror or error}): make it readable', None
 
 
 def checked(context):
     root, items = context.root, sorted(context.config.generated.items())
     visible = set(repository_paths(context, honor_exclude=False))
-    problems = {rel: placement(context, rel, visible) for rel, _ in items}  # judged before any generator runs
-    files = {rel: (root / rel).read_bytes() for rel, problem in problems.items() if problem is None}
+    placed = {rel: placement(context, rel, visible) for rel, _ in items}  # judged before any generator runs
+    problems = {rel: problem for rel, (problem, _) in placed.items()}
+    files = {rel: raw for rel, (problem, raw) in placed.items() if problem is None}
+    programs = {rel: program(list(argv), root) for rel, argv in items if problems[rel] is None}
+    for rel, argv in items:  # every program is found before any runs, so a setup error leaves nothing changed
+        if problems[rel] is None and programs[rel] is None:
+            raise GuardError(f'generated: program not found for {rel}: {argv[0]} (install it, or fix guards/config.json)')
     after = None
     for rel, argv in items:
         path, command = root / rel, ' '.join(shlex.quote(part) for part in argv)
@@ -73,9 +82,7 @@ def checked(context):
         if problem:
             yield path, 1, problem
             continue
-        resolved = program(list(argv), root)
-        if resolved is None:
-            raise GuardError(f'generated: program not found for {rel}: {argv[0]} (install it, or fix guards/config.json)')
+        resolved = programs[rel]
         before = after or fingerprint(context)
         try:
             result = subprocess.run(resolved, cwd=root, capture_output=True, timeout=TIMEOUT)

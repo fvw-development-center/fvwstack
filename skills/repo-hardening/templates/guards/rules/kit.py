@@ -96,7 +96,7 @@ def base_config(context):
     if not context.base:
         return None
     text = text_at_base(context, CONFIG_FILE)
-    return None if text is None else parse(text, f'{CONFIG_FILE} at {context.base}')
+    return None if text is None else parse(text, f'{CONFIG_FILE} at {context.base}', base=True)
 
 
 def base_path(context, name):

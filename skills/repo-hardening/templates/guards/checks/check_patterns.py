@@ -66,19 +66,26 @@ class PatternsTest(unittest.TestCase):
             with self.subTest(setting=setting), self.assertRaises(ValueError):
                 patterns.registry(HISTORY, parse(setting)[0])
         self.assertEqual(patterns.registry(HISTORY, parse('{"layout": {}}')[0]), HISTORY)
+        from rules.options import Config
+        impostor = Config(layout={'docs': ()}, patterns=(Pattern('layout', 'repo', 'x', ('**',), 'm'),))
+        with self.assertRaises(ValueError):  # a pattern never stands in for a kit rule
+            patterns.registry(HISTORY, impostor)
 
     def test_each_pattern_is_a_registered_rule_with_its_scope(self):
         config = parse('{"patterns": [{"id": "no-sleep-in-tests", "scope": "tests", "pattern": "x", '
                        '"files": ["**"], "message": "m"}]}')[0]
         self.assertIn(('no-sleep-in-tests', 'tests'), [(rule.id, rule.scope) for rule in registry(config)])
-        clash = parse('{"patterns": [{"id": "guard-history", "scope": "repo", "pattern": "x", "files": ["**"], '
-                      '"message": "m"}]}')[0]
+        from rules.kit import Rule
+        import rules.patterns as patterns
+        custom = (Rule('no-sleep-in-tests', 'tests', 'sleeping', lambda context: ()),)
         with self.assertRaises(ValueError):
-            registry(clash)
+            patterns.registry(custom, config)
         both = parse('{"patterns": [{"id": "old-cli", "scope": "code", "pattern": "x", "files": ["**"], "message": "m"}], '
                      '"enforced_elsewhere": {"old-cli": ["ci:lint", "guards/config.json"]}}')[0]
         with self.assertRaises(ValueError):
             registry(both)
+        with self.assertRaises(ValueError):
+            parse('{"patterns": [{"id": "layout", "scope": "repo", "pattern": "x", "files": ["**"], "message": "m"}]}')
 
     def test_patterns_are_validated_on_load(self):
         good = {'id': 'p', 'scope': 'code', 'pattern': 'x', 'files': ['**'], 'message': 'm'}

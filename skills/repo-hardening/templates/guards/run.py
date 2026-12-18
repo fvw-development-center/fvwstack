@@ -35,9 +35,14 @@ def isolated_environment():
 def check(context):
     """Every breach as (path relative to the root, line, rule id, message), sorted."""
     breaches = []
-    for rule in registry(context.config):
-        for path, line, message in rule.check(context):
-            breaches.append((relative(context.root, path), line, rule.id, message))
+    try:
+        for rule in registry(context.config):
+            for path, line, message in rule.check(context):
+                breaches.append((relative(context.root, path), line, rule.id, message))
+    except GuardError:
+        for path, line, rule_id, message in sorted(breaches):  # found before the setup problem: still true
+            print(f'{path}:{line}: [{rule_id}] {message}')
+        raise
     return sorted(breaches)
 
 

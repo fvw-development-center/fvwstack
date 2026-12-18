@@ -27,6 +27,9 @@ EXTENSION = re.compile(r'\.[A-Za-z0-9_+-]+')
 
 
 RULE_ID = re.compile(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)*')
+# The kit's own rule ids: a pattern never takes one, even when that rule's module was removed.
+KIT_RULE_IDS = frozenset(('file-size', 'relative-links-resolve', 'layout', 'agent-skills-discoverable',
+                          'generated-files-current', 'guard-history', 'guard-config'))
 
 
 @dataclass(frozen=True)
@@ -64,8 +67,11 @@ def _strings(value, name):
     return value
 
 
-def parse(text, where=CONFIG_FILE):
-    """(Config, the keys the file sets). Raises ValueError naming the problem."""
+def parse(text, where=CONFIG_FILE, base=False):
+    """(Config, the keys the file sets). Raises ValueError naming the problem.
+
+    `base` reads the settings of the revision a change is compared with. There, an exclude prefix
+    not in canonical form is dropped: earlier kits matched prefixes as written, so it never applied."""
     try:
         data = json.loads(text)
     except ValueError as error:
@@ -83,7 +89,15 @@ def parse(text, where=CONFIG_FILE):
         if key == 'test_command':
             out[key] = None if value is None else tuple(_strings(value, name))
         elif key == 'exclude':
-            prefixes = tuple(_path(item, name, root=False) for item in _strings(value, name))
+            prefixes = []
+            for item in _strings(value, name):
+                prefix = _path(item, name, root=False)
+                if prefix != item.rstrip('/'):
+                    if base:
+                        continue
+                    raise ValueError(f'{name}: write {item!r} as {prefix + "/"!r}, relative to the root')
+                prefixes.append(prefix)
+            prefixes = tuple(prefixes)
             if len(set(prefixes)) != len(prefixes):
                 raise ValueError(f'{name}: a prefix is listed twice')
             out[key] = prefixes
@@ -227,8 +241,8 @@ def _patterns(value, name):
         if extra:
             raise ValueError(f"{where}: unknown key(s) {', '.join(extra)}")
         rule_id = item.get('id')
-        if not isinstance(rule_id, str) or not RULE_ID.fullmatch(rule_id) or rule_id in seen:
-            raise ValueError(f'{where}: id must be a new lowercase rule id like "no-sleep-in-tests"')
+        if not isinstance(rule_id, str) or not RULE_ID.fullmatch(rule_id) or rule_id in seen or rule_id in KIT_RULE_IDS:
+            raise ValueError(f'{where}: id must be a new lowercase rule id like "no-sleep-in-tests", not a kit rule id')
         seen.add(rule_id)
         if item.get('scope') not in SCOPES:
             raise ValueError(f"{where}: scope must be one of {', '.join(SCOPES)}")

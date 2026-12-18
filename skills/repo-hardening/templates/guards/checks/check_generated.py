@@ -65,6 +65,32 @@ class GeneratedTest(unittest.TestCase):
             self.assertTrue(self.found(None, {'out.txt': writer}, linker)[0][2].startswith(changed + 'out.txt: '))
             self.assertEqual((linker.root / 'tools/other').read_text(), 'keep')
 
+    def test_a_changed_executable_bit_is_a_write(self):
+        if sys.platform == 'win32':
+            self.skipTest('no executable bit')
+        repository = self.repository({'gen.py': 'import os; os.chmod("tool", 0o755); print("x")', 'out.txt': 'x\n',
+                                      'tool': 'echo'})
+        found = self.found(None, {'out.txt': (sys.executable, 'gen.py')}, repository)
+        self.assertTrue(found[0][2].startswith(f'`{shlex.quote(sys.executable)} gen.py` changed tool: '))
+
+    def test_a_program_is_found_and_earlier_breaches_kept_before_a_setup_error(self):
+        import io
+        from contextlib import redirect_stdout
+        import run
+        writer = (sys.executable, 'gen.py')
+        repository = self.repository({'gen.py': 'open("src.txt", "w").write("gen"); print("x")', 'a.txt': 'x\n',
+                                      'b.txt': '', 'src.txt': 'base', 'gen': '#!/no/such/interpreter\n'})
+        with self.assertRaises(GuardError):
+            self.found(None, {'a.txt': writer, 'b.txt': ('no-such-generator',)}, repository)
+        self.assertEqual((repository.root / 'src.txt').read_text(), 'base')
+        if sys.platform == 'win32':
+            return
+        (repository.root / 'gen').chmod(0o755)
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaises(GuardError):
+            run.check(repository.context(generated={'a.txt': writer, 'b.txt': ('./gen',)}))
+        self.assertIn('a.txt:1: [generated-files-current] `', output.getvalue())
+
     def test_a_generator_that_times_out_is_reported_with_what_it_wrote(self):
         import rules.generated as generated
         self.addCleanup(setattr, generated, 'TIMEOUT', generated.TIMEOUT)
@@ -89,6 +115,15 @@ class GeneratedTest(unittest.TestCase):
         symlink(repository.root / 'out.txt', 'real.txt', self)
         self.assertEqual([message.split(':')[0] for _, _, message in self.found(None, {'out.txt': PRINT}, repository)],
                          ['is a link or lies under one'])
+        symlink(repository.root / 'ext', '..', self)
+        self.assertEqual([message.split(':')[0] for _, _, message in self.found(None, {'ext/new.md': PRINT}, repository)],
+                         ['is a link or lies under one'])
+        if sys.platform != 'win32' and os.geteuid() != 0:
+            locked = self.repository({'out.txt': 'a\nb\n'})
+            (locked.root / 'out.txt').chmod(0)
+            self.addCleanup((locked.root / 'out.txt').chmod, 0o644)
+            self.assertEqual([message.split(' (')[0] for _, _, message in self.found(None, {'out.txt': PRINT}, locked)],
+                             ['cannot be read'])
 
     def test_a_generator_runs_from_the_root_and_setup_problems_stop_the_run(self):
         script = (sys.executable, 'gen.py')

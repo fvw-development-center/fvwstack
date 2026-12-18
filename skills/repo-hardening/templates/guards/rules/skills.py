@@ -18,6 +18,8 @@ FRONT = re.compile(r'\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)', re.DOTALL)
 KEY = re.compile(r'([A-Za-z_][\w-]*):(?:[ \t]+(.*))?$')
 BLOCK = re.compile(r'[|>][+-]?[1-9]?[+-]?(?:[ \t]+#.*)?')
 NULL = ('', '~', 'null', 'Null', 'NULL')
+QUOTED = {"'": re.compile(r"'((?:[^']|'')*)'"), '"': re.compile(r'"((?:[^"\\]|\\.)*)"')}
+COLLECTION = re.compile(r'-(?:[ \t]|$)|[^ \t#][^#]*?:(?:[ \t]|$)')  # an indented list item or map key
 
 
 def scalar(raw):
@@ -26,9 +28,12 @@ def scalar(raw):
     Anything outside the subset (an unclosed quote, text after the closing quote, a list or a map)
     reads as '', so a name or description written that way is refused rather than guessed."""
     if raw[:1] in ('"', "'"):
-        end = raw.find(raw[0], 1)
-        rest = raw[end + 1:].strip() if end > 0 else None
-        return raw[1:end].strip() if rest is not None and (not rest or rest.startswith('#')) else ''
+        found = QUOTED[raw[0]].match(raw)
+        rest = raw[found.end():].strip() if found else None
+        if rest is None or (rest and not rest.startswith('#')):
+            return ''
+        body = found[1]
+        return (body.replace("''", "'") if raw[0] == "'" else re.sub(r'\\(.)', r'\1', body)).strip()
     value = '' if raw.startswith('#') else re.split(r'[ \t]#', raw, maxsplit=1)[0].strip()
     return '' if value in NULL or value[:1] in ('[', '{') else value
 
@@ -53,7 +58,11 @@ def front_matter(text):
                 block.append(lines[i].strip())
                 i += 1
             text = ' '.join(line for line in block if line)
-            values[pair[1]] = text if BLOCK.fullmatch(raw) else scalar(text)
+            if BLOCK.fullmatch(raw):
+                values[pair[1]] = text
+            else:  # a plain scalar continued on indented lines; a list or map is not text
+                first = next((line for line in block if line), '')
+                values[pair[1]] = '' if COLLECTION.match(first) else scalar(text)
         else:
             values[pair[1]] = scalar(raw)
     return values
@@ -138,8 +147,9 @@ def checked(context):
         return
     paths = set(repository_paths(context, honor_exclude=False))
     folders = children(paths, folder)
-    for name, is_folder in sorted(folders.items()):
-        if not is_folder and os.path.islink(context.root / folder / name):
+    for name in sorted(folders):
+        if os.path.islink(context.root / folder / name):  # Git may still list the files it had before
+            folders[name] = False
             yield context.root / folder / name, 1, (f'{folder}/{name} is a link: put the skill itself in {folder}/, '
                                                     'so it is checked')
     names = sorted(name for name, is_folder in folders.items() if is_folder and not name.startswith('.'))

@@ -60,6 +60,7 @@ def rules_for(config):
 def registry(rules, config=None):
     """`rules` plus one rule for each pattern in the configuration. Every id is registered once, and a
     registered rule is not also named in enforced_elsewhere, which is for rules this command does not run."""
+    kit_ids = {rule.id for rule in rules}
     rules = tuple(rules) + (rules_for(config) if config is not None else ())
     ids = [rule.id for rule in rules]
     duplicates = sorted({rule_id for rule_id in ids if ids.count(rule_id) > 1})
@@ -69,7 +70,7 @@ def registry(rules, config=None):
     if both:
         raise ValueError(f"{', '.join(both)}: registered here and also named in enforced_elsewhere; keep one")
     for setting, rule_id in SETTINGS_OF.items():
-        if config is not None and getattr(config, setting) != getattr(Config(), setting) and rule_id not in ids:
+        if config is not None and getattr(config, setting) != getattr(Config(), setting) and rule_id not in kit_ids:
             raise ValueError(f'{setting} is set in guards/config.json, but {rule_id} is not registered: restore its '
                              'module, its check and its line in guards/rules/__init__.py and move its entry back to '
                              'Active, or clear the setting')
