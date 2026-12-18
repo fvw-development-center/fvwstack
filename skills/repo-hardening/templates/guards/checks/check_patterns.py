@@ -20,12 +20,28 @@ class PatternsTest(unittest.TestCase):
         files = {'tests/a/test_x.py': 'import time\n\ntime.sleep(1)\n', 'tests/support/wait.py': 'time.sleep(0.1)\n',
                  'src/app.py': 'time.sleep(1)\n', 'tests/test_y.py': 'asleep = time.sleep_ish(1)\n'}
         self.assertEqual(self.found(files), [
-            ('tests/a/test_x.py', 3, 'wait for the condition itself Allowed only in tests/support/**.')])
+            ('tests/a/test_x.py', 3, 'wait for the condition itself. Allowed only in tests/support/**.')])
 
-    def test_binary_ignored_and_excluded_files_are_skipped(self):
+    def test_binary_and_ignored_files_are_skipped_and_exclude_does_not_apply(self):
         files = {'tests/blob.py': b'\0time.sleep(1)', '.gitignore': 'tests/gen/\n', 'tests/gen/x.py': 'time.sleep(1)',
                  'tests/vendor/y.py': 'time.sleep(1)'}
-        self.assertEqual(self.found(files, exclude=('tests/vendor/',)), [])
+        self.assertEqual([path for path, _, _ in self.found(files, exclude=('tests/vendor/',))], ['tests/vendor/y.py'])
+
+    def test_lines_are_the_file_lines_and_globs_are_normalized(self):
+        empty = Pattern('no-empty-lines', 'tests', r'^$', ('./tests\\**\\*.py',), 'm')
+        empty = parse(__import__('json').dumps({'patterns': [dict(id=empty.id, scope=empty.scope, pattern=empty.pattern,
+                                                                   files=list(empty.files), message='m')]}))[0].patterns[0]
+        self.assertEqual(empty.files, ('tests/**/*.py',))
+        self.assertEqual(self.found({'tests/a.py': 'ok\n', 'tests/b.py': 'ok\n\n'}, pattern=empty),
+                         [('tests/b.py', 2, 'm')])
+        sets = Pattern('p', 'tests', 'x', ('tests/[ab]*.py',), 'm')
+        self.assertEqual([path for path, _, _ in self.found({'tests/a.py': 'x', 'tests/c.py': 'x'}, pattern=sets)],
+                         ['tests/a.py'])
+
+    def test_files_that_match_nothing_are_a_breach(self):
+        typo = Pattern('p', 'tests', 'x', ('test/**/*.py',), 'm')
+        self.assertEqual([(path, message.split(':')[0]) for path, _, message in self.found({'tests/a.py': 'x'}, pattern=typo)],
+                         [('guards/config.json', 'pattern p')])
 
     def test_each_pattern_is_a_registered_rule_with_its_scope(self):
         config = parse('{"patterns": [{"id": "no-sleep-in-tests", "scope": "tests", "pattern": "x", '
@@ -35,11 +51,17 @@ class PatternsTest(unittest.TestCase):
                       '"message": "m"}]}')[0]
         with self.assertRaises(ValueError):
             registry(clash)
+        both = parse('{"patterns": [{"id": "old-cli", "scope": "code", "pattern": "x", "files": ["**"], "message": "m"}], '
+                     '"enforced_elsewhere": {"old-cli": ["ci:lint", "guards/config.json"]}}')[0]
+        with self.assertRaises(ValueError):
+            registry(both)
 
     def test_patterns_are_validated_on_load(self):
         good = {'id': 'p', 'scope': 'code', 'pattern': 'x', 'files': ['**'], 'message': 'm'}
         for bad in (dict(good, id='Bad Id'), dict(good, scope='nowhere'), dict(good, pattern='('),
-                    dict(good, files=[]), dict(good, message=' '), dict(good, extra=1), dict(good, owners='x')):
+                    dict(good, files=[]), dict(good, message=' '), dict(good, extra=1), dict(good, owners='x'),
+                    dict(good, owners=''), dict(good, files=['../x']), dict(good, files=['/abs/**']),
+                    dict(good, files=['src/[ab.py']), dict(good, pattern='a{99999999999}')):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse(__import__('json').dumps({'patterns': [bad]}))
         with self.assertRaises(ValueError):

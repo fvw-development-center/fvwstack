@@ -11,9 +11,4 @@ RULES = (size.RULES + links.RULES + layout.RULES + skills.RULES + generated.RULE
 
 def registry(config=None):
     """The kit's rules, plus one rule for each pattern in the configuration."""
-    rules = RULES + (patterns.rules_for(config) if config is not None else ())
-    ids = [rule.id for rule in rules]
-    duplicates = sorted({rule_id for rule_id in ids if ids.count(rule_id) > 1})
-    if duplicates:
-        raise ValueError(f"rule ids registered twice: {', '.join(duplicates)}")
-    return rules
+    return patterns.registry(RULES, config)

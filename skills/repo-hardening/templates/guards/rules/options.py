@@ -107,38 +107,85 @@ def parse(text, where=CONFIG_FILE):
         elif key == 'layout':
             out[key] = _layout(value, name)
         elif key == 'skill_harnesses':
-            out[key] = tuple(_path(item, name) for item in _strings(value, name))
+            harnesses = tuple(_path(item, name, root=False) for item in _strings(value, name))
+            if len(set(harnesses)) != len(harnesses):
+                raise ValueError(f'{name}: a folder is listed twice')
+            out[key] = harnesses
         elif key == 'generated':
             if not isinstance(value, dict):
                 raise ValueError(f'{name} must map a file to the command that prints it, e.g. {{"api.json": ["make", "api"]}}')
-            out[key] = {_path(rel, name): tuple(_strings(argv, f'{name}.{rel}')) for rel, argv in value.items()}
+            generated = {}
+            for rel, argv in value.items():
+                path = _path(rel, name, root=False)
+                if path in generated:
+                    raise ValueError(f'{name}: {rel!r} names a file already listed')
+                argv = _strings(argv, f'{name}.{rel}')
+                if not argv:
+                    raise ValueError(f'{name}.{rel} must be a command, e.g. ["./scripts/cli-docs"]')
+                generated[path] = tuple(argv)
+            out[key] = generated
         elif key == 'patterns':
             out[key] = _patterns(value, name)
         else:
             if not isinstance(value, str) or not value:
                 raise ValueError(f'{name} must be a non-empty string')
             if key == 'skills_folder':
-                value = _path(value, name)
+                value = _path(value, name, root=False)
             if key == 'change_ref':
                 try:
                     re.compile(value)
-                except re.error as error:
+                except (re.error, OverflowError, RecursionError) as error:
                     raise ValueError(f'{name} is not a valid regular expression: {error}')
             out[key] = value
     return Config(**out), frozenset(out)
 
 
-def _path(value, name):
-    """A path relative to the repository root, with forward slashes; '' is the root itself."""
+def _path(value, name, root=True):
+    """A path relative to the repository root, with forward slashes and no "." or empty parts; '' is the root."""
     if not isinstance(value, str):
         raise ValueError(f'{name}: {value!r} must be a path')
-    rel = value.replace('\\', '/').strip('/')
-    while rel.startswith('./'):
-        rel = rel[2:]
-    if rel == '.':
-        rel = ''
-    if value.startswith(('/', '\\')) or re.match(r'[A-Za-z]:', value) or '..' in rel.split('/'):
+    text = value.replace('\\', '/')
+    parts = [part for part in text.split('/') if part not in ('', '.')]
+    if text.startswith('/') or (parts and re.match(r'[A-Za-z]:', parts[0])) or '..' in parts:
         raise ValueError(f'{name}: {value!r} must be a path inside the repository, relative to its root')
+    if not parts and not root:
+        raise ValueError(f'{name}: {value!r} must name something inside the repository, not its root')
+    return '/'.join(parts)
+
+
+def glob(pattern):
+    """A compiled glob over root-relative, forward-slash paths. * ? and [set] stay within one folder
+    ([!set] negates); ** crosses folders. Raises ValueError for a set that never closes."""
+    out, i = '', 0
+    while i < len(pattern):
+        if pattern.startswith('**/', i):
+            out, i = out + '(?:.*/)?', i + 3
+        elif pattern.startswith('**', i):
+            out, i = out + '.*', i + 2
+        elif pattern[i] == '*':
+            out, i = out + '[^/]*', i + 1
+        elif pattern[i] == '?':
+            out, i = out + '[^/]', i + 1
+        elif pattern[i] == '[':
+            j = i + 1
+            negate = pattern[j:j + 1] in ('!', '^')
+            j += negate
+            j = pattern.find(']', j + 1 if pattern[j:j + 1] == ']' else j)
+            if j < 0:
+                raise ValueError(f'{pattern!r}: "[" opens a set that never closes')
+            body = ''.join('\\' + char if char in '\\[]^' else char for char in pattern[i + 1 + negate:j])
+            out, i = out + ('[^/' + body + ']' if negate else '(?!/)[' + body + ']'), j + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile(out + r'\Z')
+
+
+def _glob(value, name):
+    """A root-relative glob, normalized like a path ("./" and backslashes dropped) and checked."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f'{name}: {value!r} must be a non-empty glob')
+    rel = _path(value, name, root=False)
+    glob(rel)
     return rel
 
 
@@ -149,8 +196,12 @@ def _layout(value, name):
     for folder, allowed in value.items():
         rel = _path(folder, name)
         for entry in _strings(allowed, f'{name}.{folder}'):
-            if '/' in entry.rstrip('/') or entry in ('/', '.', '..'):
+            if '/' in entry.rstrip('/') or '\\' in entry or entry.rstrip('/') in ('', '.', '..'):
                 raise ValueError(f'{name}.{folder}: {entry!r} must be one entry name or glob, with "/" at the end for a folder')
+            try:
+                glob(entry.rstrip('/'))
+            except ValueError as error:
+                raise ValueError(f'{name}.{folder}: {error}')
         if rel in out:
             raise ValueError(f'{name}: {folder!r} is listed twice')
         out[rel] = tuple(allowed)
@@ -179,11 +230,14 @@ def _patterns(value, name):
                 raise ValueError(f'{where}: {key} must be a non-empty string')
         try:
             re.compile(item['pattern'])
-        except re.error as error:
+        except (re.error, OverflowError, RecursionError) as error:
             raise ValueError(f'{where}: pattern is not a valid regular expression: {error}')
-        files = tuple(_strings(item.get('files'), f'{where}.files'))
+        files = tuple(_glob(glob_, f'{where}.files') for glob_ in _strings(item.get('files'), f'{where}.files'))
         if not files:
             raise ValueError(f'{where}.files must list at least one glob, e.g. "tests/**/*.py"')
-        owners = tuple(_strings(item.get('owners', []) or [], f'{where}.owners')) if item.get('owners') else ()
+        owners = item.get('owners', [])
+        if not isinstance(owners, list):
+            raise ValueError(f'{where}.owners must be a list of globs')
+        owners = tuple(_glob(glob_, f'{where}.owners') for glob_ in owners)
         out.append(Pattern(rule_id, item['scope'], item['pattern'], files, item['message'].strip(), owners))
     return tuple(out)

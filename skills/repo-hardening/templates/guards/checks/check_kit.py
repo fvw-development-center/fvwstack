@@ -1,7 +1,6 @@
 import importlib
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,7 +9,7 @@ import unittest
 
 from checks.check_history import entry, history
 from checks.support import Repository, breaches
-from rules.kit import command_rule, program, read, relative
+from rules.kit import command_rule, program, relative
 
 KIT = Path(__file__).resolve().parents[1]
 NESTED = 'GUARDS_NESTED_RUN'
@@ -101,14 +100,11 @@ class AdoptionTest(unittest.TestCase):
             shutil.copy2(KIT / 'checks' / f'{name}.py', guards / 'checks' / f'{name}.py')
         for name in set(modules) - set(kept):
             (guards / 'rules' / f'{name}.py').unlink()
-        # Edit the registry as an adopter does: import and list only the kept modules.
         imports = ', '.join(sorted(['history', 'patterns'] + list(kept)))
         rules = ' + '.join(f'{m}.RULES' for m in ['history'] + sorted(kept))
-        registry_file = guards / 'rules' / '__init__.py'
-        text = re.sub(r'^from \. import .*$', f'from . import {imports}', read(KIT / 'rules' / '__init__.py'),
-                      count=1, flags=re.MULTILINE)
-        text = re.sub(r'^RULES = \(.*?\)\n', f'RULES = {rules}\n', text, count=1, flags=re.MULTILINE | re.DOTALL)
-        registry_file.write_text(text, encoding='utf-8')
+        (guards / 'rules' / '__init__.py').write_text(
+            f'from . import {imports}\n\nRULES = {rules}\n\n\ndef registry(config=None):\n'
+            '    return patterns.registry(RULES, config)\n', encoding='utf-8')
         if test_command == 'PRODUCT':
             test_command = [sys.executable, 'product_test.py']
         settings = {'_about': 'Adopted as SKILL.md says; non-ASCII on purpose: café.',

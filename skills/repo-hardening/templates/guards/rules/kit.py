@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from typing import Callable, Iterable, Mapping, Optional, Tuple
 
-from .options import CONFIG_FILE, Config, parse
+from .options import CONFIG_FILE, Config, glob, parse  # noqa: F401 (glob is shared with the rules)
 
 Breach = Tuple[Path, int, str]  # (path, line, message)
 
@@ -48,29 +48,13 @@ def excluded(context, rel):
     return any(rel == prefix.rstrip('/') or rel.startswith(prefix.rstrip('/') + '/') for prefix in context.config.exclude)
 
 
-def repository_paths(context):
+def repository_paths(context, honor_exclude=True):
     """Every path the repository holds, relative to the root with forward slashes: tracked, or untracked and
-    not ignored, symlinks included, exclusions left out. Git does the walk, so ignored trees are never entered."""
+    not ignored, present in the working tree (a link counts even when dangling), exclusions left out unless
+    honor_exclude is False. Git does the walk, so ignored trees are never entered. A submodule is one path."""
     out = git(context.root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.').stdout
     return [rel for rel in sorted(set(out.decode('utf-8', errors='replace').split('\0')) - {''})
-            if not excluded(context, rel)]
-
-
-def glob(pattern):
-    """A compiled glob over forward-slash paths: * and ? stay within one folder, ** crosses folders."""
-    out, i = '', 0
-    while i < len(pattern):
-        if pattern.startswith('**/', i):
-            out, i = out + '(?:.*/)?', i + 3
-        elif pattern.startswith('**', i):
-            out, i = out + '.*', i + 2
-        elif pattern[i] == '*':
-            out, i = out + '[^/]*', i + 1
-        elif pattern[i] == '?':
-            out, i = out + '[^/]', i + 1
-        else:
-            out, i = out + re.escape(pattern[i]), i + 1
-    return re.compile(out + r'\Z')
+            if os.path.lexists(context.root / rel) and not (honor_exclude and excluded(context, rel))]
 
 
 def owned_files(context, suffixes=None, honor_exclude=True):

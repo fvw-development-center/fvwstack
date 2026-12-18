@@ -49,15 +49,50 @@ class SkillsTest(unittest.TestCase):
         self.link(repository, '.claude/skills', 'renamed', '../../.agent/skills/review')
         self.assertEqual([(path, message.split(':')[0]) for path, message in self.found(repository)], [
             ('.claude/skills/copied', '.claude/skills/copied is not a link'),
-            ('.claude/skills/gone', '.claude/skills/gone is a stale link or points outside .agent/skills/'),
-            ('.claude/skills/outside', '.claude/skills/outside is a stale link or points outside .agent/skills/'),
-            ('.claude/skills/plan', 'plan is not linked for this harness'),
-            ('.claude/skills/renamed', '.claude/skills/renamed is a stale link or points outside .agent/skills/')])
+            ('.claude/skills/gone', '.claude/skills/gone is a stale, absolute or outside link'),
+            ('.claude/skills/outside', '.claude/skills/outside is a stale, absolute or outside link'),
+            ('.claude/skills/plan', 'plan is not linked for this harness (a link Git ignores does not count)'),
+            ('.claude/skills/renamed', '.claude/skills/renamed is a stale, absolute or outside link')])
+
+    def test_links_are_exact_relative_links_and_only_what_git_sees_counts(self):
+        repository = self.repository({'.agent/skills/review/SKILL.md': skill('review'),
+                                      '.agent/skills/plan/SKILL.md': skill('plan'), 'missing/x': 'x',
+                                      '.gitignore': '.DS_Store\n.claude/skills/plan\n.agent/skills/local/\n',
+                                      '.claude/skills/.DS_Store': 'x', '.agent/skills/local/notes.md': 'x'})
+        self.link(repository, '.claude/skills', 'review', str(repository.root / '.agent/skills/review'))
+        self.link(repository, '.claude/skills', 'plan')
+        self.assertEqual([(path, message.split(':')[0]) for path, message in self.found(repository)], [
+            ('.claude/skills/plan', 'plan is not linked for this harness (a link Git ignores does not count)'),
+            ('.claude/skills/review', '.claude/skills/review is a stale, absolute or outside link')])
+        detour = self.repository({'.agent/skills/review/SKILL.md': skill('review'), 'missing/x': 'x'})
+        self.link(detour, '.claude/skills', 'review', '../../missing/../.agent/skills/review')
+        self.assertEqual(len(self.found(detour)), 1)
+
+    def test_a_harness_folder_may_be_one_link_to_the_skills_folder(self):
+        repository = self.repository({'.agent/skills/review/SKILL.md': skill('review')})
+        (repository.root / '.claude').mkdir()
+        symlink(repository.root / '.claude/skills', '../.agent/skills', self)
+        self.assertEqual(self.found(repository), [])
+        (repository.root / '.omp').mkdir()
+        symlink(repository.root / '.omp/skills', str(repository.root / '.agent/skills'), self)
+        self.assertEqual([path for path, _ in self.found(repository, ('.omp/skills',))], ['.omp/skills'])
+
+    def test_front_matter_is_read_as_a_yaml_subset(self):
+        holds = ['name: demo  # the folder\ndescription: >\n  Use when\n  testing.',
+                 "\ufeffname: 'demo'\ndescription: \"Use it.\"", 'name: demo\ndescription:\n  Use when testing.']
+        refused = ['name: demo\ndescription: # omitted', 'name: demo\ndescription: null', 'name: demo\ndescription: " "',
+                   'name: demo\ndescription: |\n', 'name: demo\ndescription: >\nother: x']
+        for body in holds + refused:
+            with self.subTest(body=body):
+                repository = self.repository({'.agent/skills/demo/SKILL.md': ('\ufeff' if body[0] == '\ufeff' else '')
+                                              + '---\n' + body.lstrip('\ufeff') + '\n---\n# demo\n'})
+                self.assertEqual(len(self.found(repository, ())), int(body in refused))
 
     def test_the_missing_link_message_gives_the_command(self):
         repository = self.repository({'.agent/skills/review/SKILL.md': skill('review')})
         self.assertEqual(self.found(repository)[0][1],
-                         'review is not linked for this harness: ln -s ../../.agent/skills/review .claude/skills/review')
+                         'review is not linked for this harness (a link Git ignores does not count): '
+                         'mkdir -p .claude/skills && ln -s ../../.agent/skills/review .claude/skills/review')
 
     def test_no_skills_folder_and_no_harnesses_hold(self):
         self.assertEqual(self.found(self.repository({'README.md': 'x'}), ()), [])

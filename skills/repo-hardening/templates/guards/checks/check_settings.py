@@ -9,11 +9,11 @@ from rules.settings import RULES
 RULE = RULES[0]
 BASE = {'test_command': [], 'size_limit': 500, 'size_extensions': ['.py', '.ts'], 'change_ref': r'#\d+'}
 NOW = dict(test_command=(), size_extensions=frozenset(('.py', '.ts')), change_ref=r'#\d+')
-NEEDS = ': loosening a guard needs a new "- **Changed:** <change>, <date>, <why>" line in the {} history entry'
+NEEDS = ': loosening a guard needs a new "- **Changed:** <change>, <date>, <why>" line in the {} history entry, or the entry moved to Retired with its record'
 
 
 class GuardConfigTest(unittest.TestCase):
-    def found(self, now, history_now, history_before=None, base=BASE):
+    def found(self, now, history_now, history_before=None, base=BASE, rules=(('file-size', 'code'),)):
         files = {'guards/HISTORY.md': history_before or history([entry('file-size')])}
         if base is not None:
             files['guards/config.json'] = base if isinstance(base, str) else json.dumps(base)
@@ -21,7 +21,7 @@ class GuardConfigTest(unittest.TestCase):
         self.addCleanup(repository.close)
         revision = repository.commit()
         repository.write({'guards/HISTORY.md': history_now})
-        return sorted(m for _, _, m in breaches(RULE, repository.context(revision, **dict(NOW, **now))))
+        return sorted(m for _, _, m in breaches(RULE, repository.context(revision, rules=dict(rules), **dict(NOW, **now))))
 
     def test_loosening_without_a_recorded_change_is_refused(self):
         self.assertEqual(self.found(dict(size_limit=5000, exclude=('src/',), size_extensions=frozenset(('.py',))),
@@ -95,12 +95,38 @@ class GuardConfigTest(unittest.TestCase):
                                 generated=now.generated, patterns=now.patterns), history([entry('file-size')]), base=base)
         self.assertEqual([message.split(': loosening')[0] for message in found], [
             'generated dropped b.json', 'layout no longer restricts docs/', 'layout now allows scripts/ in ./',
-            'pattern no-sleep changed its pattern, files or owners', 'skill_harnesses dropped .omp/skills',
+            'pattern no-sleep changed its scope, pattern, files or owners', 'skill_harnesses dropped .omp/skills',
             'skills_folder changed', 'the command that generates api.json changed'])
         removed = parse(json.dumps(dict(base, patterns=[])))[0]
         found = self.found(dict(layout=removed.layout, skill_harnesses=removed.skill_harnesses,
                                 generated=removed.generated), history([entry('file-size')]), base=base)
         self.assertEqual(found, ['pattern no-sleep was removed' + NEEDS.format('no-sleep')])
+
+    def test_a_new_exclusion_needs_a_record_from_every_registered_rule_it_hides(self):
+        both = (('file-size', 'code'), ('relative-links-resolve', 'docs'), ('layout', 'repo'))
+        self.assertEqual(self.found(dict(exclude=('junk/',)), history([entry('file-size')]), rules=both), [
+            'exclude gained junk/' + NEEDS.format('file-size'),
+            'exclude gained junk/' + NEEDS.format('relative-links-resolve')])
+        size_only = history([entry('file-size', Changed='#7, 2026-02-01, vendored code.'), entry('relative-links-resolve')])
+        self.assertEqual(self.found(dict(exclude=('junk/',)), size_only, rules=both),
+                         ['exclude gained junk/' + NEEDS.format('relative-links-resolve')])
+        self.assertEqual(self.found(dict(exclude=('junk/',)), size_only, rules=(('layout', 'repo'),)), [])
+
+    def test_retiring_a_rule_in_the_change_records_its_loosening(self):
+        pattern = {'id': 'no-sleep', 'scope': 'tests', 'pattern': 'sleep', 'files': ['tests/**'], 'message': 'wait'}
+        base = dict(BASE, patterns=[pattern], layout={'.': ['src/']})
+        before = history([entry('file-size'), entry('no-sleep', scope='tests'), entry('layout', scope='repo')])
+        retired = history([entry('file-size')], [entry('no-sleep', scope='tests', retired='#9, 2026-02-03, fake clock now.'),
+                                                 entry('layout', scope='repo', retired='#9, 2026-02-03, no fixed layout.')])
+        self.assertEqual(self.found(dict(patterns=(), layout={}), retired, before, base=base), [])
+        unreasoned = history([entry('file-size')], [entry('no-sleep', scope='tests', retired='#9, 2026-02-03'),
+                                                    entry('layout', scope='repo', retired='#9, 2026-02-03, no fixed layout.')])
+        self.assertEqual([m.split(':')[0] for m in self.found(dict(patterns=(), layout={}), unreasoned, before, base=base)],
+                         ['pattern no-sleep was removed'])
+        scope = parse(json.dumps({'patterns': [dict(pattern, scope='code')]}))[0].patterns
+        self.assertEqual([m.split(':')[0] for m in self.found(dict(patterns=scope, layout={'': ('src/',)}), before,
+                                                              before, base=base)],
+                         ['pattern no-sleep changed its scope, pattern, files or owners'])
 
     def test_tightening_layout_skills_generated_and_patterns_needs_no_record(self):
         base = dict(BASE, layout={'.': ['src/', 'scripts/']})

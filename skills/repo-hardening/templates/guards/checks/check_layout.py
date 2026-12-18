@@ -25,9 +25,26 @@ class LayoutTest(unittest.TestCase):
     def test_a_folder_pattern_does_not_allow_a_file_of_that_name_or_the_reverse(self):
         self.assertEqual(self.found({'src': 'x', 'README.md/a': 'x'}), [('README.md', 'README.md/'), ('src', 'src')])
 
-    def test_ignored_and_excluded_paths_are_not_entries_and_unlisted_folders_are_free(self):
-        files = {'.gitignore': 'build/\n', 'build/out.js': 'x', 'vendor/lib.js': 'x', 'src/deep/any/thing.bin': 'x'}
-        self.assertEqual(self.found(files, exclude=('vendor/',)), [])
+    def test_ignored_paths_are_not_entries_unlisted_folders_are_free_and_exclude_does_not_apply(self):
+        files = {'.gitignore': 'build/\n', 'build/out.js': 'x', 'src/deep/any/thing.bin': 'x'}
+        self.assertEqual(self.found(files), [])
+        self.assertEqual(self.found({'vendor/lib.js': 'x'}, exclude=('vendor/',)), [('vendor', 'vendor/')])
+
+    def test_globs_use_the_kit_dialect_with_sets(self):
+        layout = {'': ('[a-c]*.md', '[!x]*/')}
+        self.assertEqual(self.found({'a.md': 'x', 'z.md': 'x', 'src/a': 'x', 'xtra/a': 'x'}, layout=layout),
+                         [('xtra', 'xtra/'), ('z.md', 'z.md')])
+
+    def test_a_deleted_file_is_not_an_entry_and_a_submodule_is_a_folder(self):
+        repository = Repository({'old.txt': 'x', 'README.md': 'x', 'docs/a.md': 'x'})
+        self.addCleanup(repository.close)
+        repository.commit()
+        (repository.root / 'old.txt').unlink()
+        (repository.root / 'vendor').mkdir()
+        repository.git('update-index', '--add', '--cacheinfo', '160000,' + '1' * 40 + ',vendor')
+        self.assertEqual([path for path, _, _ in breaches(RULE, repository.context(layout={'': ('README.md', 'docs/')}))],
+                         ['vendor'])
+        self.assertEqual(breaches(RULE, repository.context(layout={'': ('README.md', 'docs/', 'vendor/')})), [])
 
     def test_symlinks_are_entries_too(self):
         repository = Repository({'src/a.ts': 'x'})

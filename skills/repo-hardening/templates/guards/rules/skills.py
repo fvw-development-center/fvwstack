@@ -1,45 +1,85 @@
 """agent-skills-discoverable: every skill for agents working here is complete and visible to each harness.
 
-Skills live in `skills_folder` (default .agent/skills), one folder each, with a SKILL.md whose front
-matter gives `name:` (the folder's name) and a `description:`. Each folder in `skill_harnesses`
-(e.g. .claude/skills, .omp/skills) holds a link to every skill and nothing else: no copies, no
-stale links, no links outside the skills folder. Links need a checkout with symlinks enabled.
+Skills live in `skills_folder` (default .agent/skills), one folder each, with a SKILL.md (a regular
+file) whose front matter gives `name:` (the folder's name) and a non-empty `description:`. These
+checks run whenever the skills folder exists. Each folder in `skill_harnesses` (e.g. .claude/skills,
+.omp/skills) is either one relative link to the skills folder, or holds a relative link to every
+skill and nothing else: no copies, no stale, absolute or outside links. Only what Git sees counts:
+ignored files are skipped, and an ignored link does not count. Links need a checkout with symlinks
+enabled. `exclude` does not apply.
 """
 import os
-from pathlib import Path
 import re
+import shlex
 
-from .kit import Rule, read
+from .kit import Rule, read, repository_paths
 
 FRONT = re.compile(r'\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)', re.DOTALL)
+KEY = re.compile(r'([A-Za-z_][\w-]*):(?:[ \t]+(.*))?$')
+BLOCK = re.compile(r'[|>][+-]?[1-9]?[+-]?(?:[ \t]+#.*)?')
+NULL = ('', '~', 'null', 'Null', 'NULL')
+
+
+def scalar(raw):
+    """A one-line YAML scalar as text: quotes removed, a trailing # comment dropped, null read as ''."""
+    if raw[:1] in ('"', "'"):
+        end = raw.find(raw[0], 1)
+        return (raw[1:end] if end > 0 else raw[1:]).strip()
+    value = '' if raw.startswith('#') else re.split(r'[ \t]#', raw, maxsplit=1)[0].strip()
+    return '' if value in NULL else value
 
 
 def front_matter(text):
-    """{key: value} from the SKILL.md front matter's top-level `key: value` lines, or None without one."""
-    found = FRONT.match(text)
+    """{key: text} from the SKILL.md front matter's top-level keys, or None without front matter.
+
+    A documented subset of YAML: plain, quoted and block (| or >) scalars, comments and nulls."""
+    found = FRONT.match(text.lstrip('\ufeff'))
     if not found:
         return None
-    values = {}
-    for line in found[1].split('\n'):
-        pair = re.match(r'([A-Za-z_][\w-]*):[ \t]*(.*)$', line)
-        if pair:
-            values[pair[1]] = pair[2].strip().strip('"\'')
+    lines, values, i = found[1].split('\n'), {}, 0
+    while i < len(lines):
+        pair = KEY.match(lines[i])
+        i += 1
+        if not pair:
+            continue
+        raw = (pair[2] or '').strip()
+        if raw.startswith('#') or BLOCK.fullmatch(raw) or not raw:
+            block = []
+            while i < len(lines) and (not lines[i].strip() or lines[i][:1] in ' \t'):
+                block.append(lines[i].strip())
+                i += 1
+            text = ' '.join(line for line in block if line)
+            values[pair[1]] = text if BLOCK.fullmatch(raw) else scalar(text)
+        else:
+            values[pair[1]] = scalar(raw)
     return values
 
 
-def skills(folder):
-    return sorted(entry.name for entry in folder.iterdir()
-                  if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith('.'))
+def children(paths, folder):
+    """{name: True when it is a folder} for the entries Git sees directly inside `folder`."""
+    prefix, found = folder + '/', {}
+    for rel in paths:
+        if rel.startswith(prefix):
+            head, _, rest = rel[len(prefix):].partition('/')
+            found[head] = found.get(head, False) or bool(rest)
+    return found
 
 
-def checked(context):
+def link_text(path):
+    return os.readlink(path).replace('\\', '/').rstrip('/')
+
+
+def skill_problems(context, paths, names):
     config = context.config
-    folder = context.root / config.skills_folder
-    names = skills(folder) if folder.is_dir() else []
     for name in names:
-        skill = folder / name / 'SKILL.md'
-        if not skill.is_file():
-            yield folder / name, 1, f'{config.skills_folder}/{name} has no SKILL.md: add one, or move the folder out'
+        rel = f'{config.skills_folder}/{name}/SKILL.md'
+        skill = context.root / rel
+        if rel not in paths:
+            yield context.root / config.skills_folder / name, 1, (
+                f'{config.skills_folder}/{name} has no SKILL.md: add one, or move the folder out')
+            continue
+        if skill.is_symlink() or not skill.is_file():
+            yield skill, 1, 'SKILL.md is a link or not a file: keep the skill itself in its folder'
             continue
         values = front_matter(read(skill))
         if values is None:
@@ -49,25 +89,44 @@ def checked(context):
             yield skill, 1, f'front matter name: must be {name}, the folder name'
         if not values.get('description'):
             yield skill, 1, 'front matter description: says when to use the skill; harnesses list skills by it'
-    real_folder = Path(os.path.realpath(folder))
-    for harness in config.skill_harnesses:
-        place = context.root / harness
-        present = {entry.name: entry for entry in place.iterdir()} if place.is_dir() else {}
-        for name in names:
-            target = os.path.relpath(folder / name, place)
-            entry = present.get(name)
-            if entry is None:
-                yield place / name, 1, (f'{name} is not linked for this harness: '
-                                        f'ln -s {Path(target).as_posix()} {harness}/{name}')
-        for entry_name, entry in sorted(present.items()):
-            if not entry.is_symlink():
-                yield entry, 1, (f'{harness}/{entry_name} is not a link: put the skill in {config.skills_folder}/ '
-                                 'and link it here, so every harness sees the same skill')
-                continue
-            resolved = Path(os.path.realpath(entry))
-            if resolved.parent != real_folder or resolved.name not in names or entry_name != resolved.name:
-                yield entry, 1, (f'{harness}/{entry_name} is a stale link or points outside {config.skills_folder}/: '
-                                 'remove it, or point it at the skill with the same name')
+
+
+def harness_problems(context, paths, names, harness):
+    config, root = context.config, context.root
+    place = root / harness
+    whole = os.path.relpath(config.skills_folder, os.path.dirname(harness) or '.').replace(os.sep, '/')
+    if place.is_symlink():
+        if harness in paths and link_text(place) == whole and place.is_dir():
+            return
+        yield place, 1, (f'{harness} is a link, but not the relative link {whole} to {config.skills_folder}/: '
+                         f'replace it with `ln -s {shlex.quote(whole)} {shlex.quote(harness)}`')
+        return
+    present = children(paths, harness)
+    for name in names:
+        target = os.path.relpath(f'{config.skills_folder}/{name}', harness).replace(os.sep, '/')
+        if name not in present:
+            yield place / name, 1, (
+                f'{name} is not linked for this harness (a link Git ignores does not count): '
+                f'mkdir -p {shlex.quote(harness)} && ln -s {shlex.quote(target)} {shlex.quote(harness + "/" + name)}')
+    for entry_name, is_folder in sorted(present.items()):
+        entry = place / entry_name
+        if is_folder or not entry.is_symlink():
+            yield entry, 1, (f'{harness}/{entry_name} is not a link: put the skill in {config.skills_folder}/ '
+                             'and link it here, so every harness sees the same skill')
+            continue
+        target = os.path.relpath(f'{config.skills_folder}/{entry_name}', harness).replace(os.sep, '/')
+        if entry_name not in names or link_text(entry) != target or not entry.is_dir():
+            yield entry, 1, (f'{harness}/{entry_name} is a stale, absolute or outside link: link the skill with the '
+                             f'same name as {target}, or remove it')
+
+
+def checked(context):
+    paths = set(repository_paths(context, honor_exclude=False))
+    folders = children(paths, context.config.skills_folder)
+    names = sorted(name for name, is_folder in folders.items() if is_folder and not name.startswith('.'))
+    yield from skill_problems(context, paths, names)
+    for harness in context.config.skill_harnesses:
+        yield from harness_problems(context, paths, names, harness)
 
 
 RULES = (
