@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from typing import Callable, Iterable, Mapping, Optional, Tuple
 
-from .options import CONFIG_FILE, Config, parse
+from .options import CONFIG_FILE, Config, glob, parse  # noqa: F401 (glob is shared with the rules)
 
 Breach = Tuple[Path, int, str]  # (path, line, message)
 
@@ -42,6 +42,19 @@ def git(root, *args, check=True):
     if check and result.returncode:
         raise GuardError(f"git {' '.join(args)}: {result.stderr.decode(errors='replace').strip()}")
     return result
+
+
+def excluded(context, rel):
+    return any(rel == prefix.rstrip('/') or rel.startswith(prefix.rstrip('/') + '/') for prefix in context.config.exclude)
+
+
+def repository_paths(context, honor_exclude=True):
+    """Every path the repository holds, relative to the root with forward slashes: tracked, or untracked and
+    not ignored, present in the working tree (a link counts even when dangling), exclusions left out unless
+    honor_exclude is False. Git does the walk, so ignored trees are never entered. A submodule is one path."""
+    out = git(context.root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.').stdout
+    return [rel for rel in sorted(set(out.decode('utf-8', errors='replace').split('\0')) - {''})
+            if os.path.lexists(context.root / rel) and not (honor_exclude and excluded(context, rel))]
 
 
 def owned_files(context, suffixes=None, honor_exclude=True):
@@ -83,7 +96,7 @@ def base_config(context):
     if not context.base:
         return None
     text = text_at_base(context, CONFIG_FILE)
-    return None if text is None else parse(text, f'{CONFIG_FILE} at {context.base}')
+    return None if text is None else parse(text, f'{CONFIG_FILE} at {context.base}', base=True)
 
 
 def base_path(context, name):

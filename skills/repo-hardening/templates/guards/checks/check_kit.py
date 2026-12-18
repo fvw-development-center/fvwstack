@@ -70,8 +70,9 @@ class CommandRuleTest(unittest.TestCase):
 
 
 def kit_modules():
-    """The rule modules this kit holds, with their rules, other than the always-required history."""
-    present = [name for name in ('size', 'links', 'settings') if (KIT / 'rules' / f'{name}.py').exists()]
+    """The rule modules this kit holds, with their rules, other than the always-required history and patterns."""
+    names = ('size', 'links', 'layout', 'skills', 'generated', 'settings')
+    present = [name for name in names if (KIT / 'rules' / f'{name}.py').exists()]
     return {name: importlib.import_module(f'rules.{name}').RULES for name in present}
 
 
@@ -95,24 +96,32 @@ class AdoptionTest(unittest.TestCase):
         shutil.copytree(KIT / 'rules', guards / 'rules', ignore=shutil.ignore_patterns('__pycache__'))
         shutil.copy2(KIT / 'run.py', guards / 'run.py')
         (guards / 'checks').mkdir()
-        for name in ['__init__', 'support', 'check_history', 'check_kit'] + [f'check_{m}' for m in kept]:
+        for name in ['__init__', 'support', 'check_history', 'check_patterns', 'check_kit'] + [f'check_{m}' for m in kept]:
             shutil.copy2(KIT / 'checks' / f'{name}.py', guards / 'checks' / f'{name}.py')
         for name in set(modules) - set(kept):
             (guards / 'rules' / f'{name}.py').unlink()
-        imports = ', '.join(['history'] + sorted(kept))
+        imports = ', '.join(sorted(['history', 'patterns'] + list(kept)))
         rules = ' + '.join(f'{m}.RULES' for m in ['history'] + sorted(kept))
         (guards / 'rules' / '__init__.py').write_text(
-            f'from . import {imports}\n\nRULES = {rules}\n\n\ndef registry():\n    return RULES\n')
+            f'from . import {imports}\n\nRULES = {rules}\n\n\ndef registry(config=None):\n'
+            '    return patterns.registry(RULES, config)\n', encoding='utf-8')
         if test_command == 'PRODUCT':
             test_command = [sys.executable, 'product_test.py']
         settings = {'_about': 'Adopted as SKILL.md says; non-ASCII on purpose: café.',
                     'test_command': None if test_command is None else list(test_command),
                     'exclude': ['vendor/'], 'size_extensions': ['.ts', '.py'],
-                    'enforced_elsewhere': {'no-debug': ['test_command', 'product_test.py']} if test_command else {}}
+                    'enforced_elsewhere': {'no-debug': ['test_command', 'product_test.py']} if test_command else {},
+                    'patterns': [{'id': 'no-print-debugging', 'scope': 'code', 'pattern': r'\bbreakpoint\(',
+                                  'files': ['**/*.py'], 'owners': ['guards/**'], 'message': 'remove the breakpoint'}]}
+        if 'layout' in kept:
+            settings['layout'] = {'.': ['guards/', 'product_test.py', 'gen.txt', '.gitignore']}
+        if 'generated' in kept:
+            settings['generated'] = {'gen.txt': [sys.executable, '-c', 'print("generated")']}
         (guards / 'config.json').write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
         ids = {rule.id: rule.scope for rule in importlib.import_module('rules.history').RULES}
         if test_command:
             ids['no-debug'] = 'runtime'  # a rule the product tests' hook enforces
+        ids['no-print-debugging'] = 'code'  # a pattern rule declared in config.json
         for rule_list in kept.values():
             ids.update({rule.id: rule.scope for rule in rule_list})
         dropped = [rule for name, rule_list in modules.items() if name not in kept for rule in rule_list]
@@ -125,6 +134,7 @@ class AdoptionTest(unittest.TestCase):
             'product_test.py': ('# The no-debug hook would live in the product tests.\nimport os\n'
                                 'with open("product-ran.txt", "a") as f:\n    f.write(os.getcwd() + "\\n")\n'),
             '.gitignore': 'product-ran.txt\n__pycache__/\n',
+            'gen.txt': 'generated\n',
         })
         return repository
 

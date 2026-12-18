@@ -35,9 +35,14 @@ def isolated_environment():
 def check(context):
     """Every breach as (path relative to the root, line, rule id, message), sorted."""
     breaches = []
-    for rule in registry():
-        for path, line, message in rule.check(context):
-            breaches.append((relative(context.root, path), line, rule.id, message))
+    try:
+        for rule in registry(context.config):
+            for path, line, message in rule.check(context):
+                breaches.append((relative(context.root, path), line, rule.id, message))
+    except (GuardError, ValueError):
+        for path, line, rule_id, message in sorted(breaches):  # found before the setup problem: still true
+            print(f'{path}:{line}: [{rule_id}] {message}')
+        raise
     return sorted(breaches)
 
 
@@ -55,7 +60,7 @@ def main(argv=None):
             if not args.base.strip():
                 raise GuardError('--base is empty: pass a revision, or leave --base out to check without a base')
             verify_base(ROOT, args.base)
-        context = Context(ROOT, args.base, config, {rule.id: rule.scope for rule in registry()})
+        context = Context(ROOT, args.base, config, {rule.id: rule.scope for rule in registry(config)})
         breaches = check(context)
     except (GuardError, ValueError) as error:
         print(f'guards cannot run: {error}', file=sys.stderr)
@@ -65,7 +70,7 @@ def main(argv=None):
     if breaches:
         print(f'{len(breaches)} guard breach(es); guards/HISTORY.md says why each rule exists and how to comply.')
         return 1
-    print(f'{len(registry())} guard rules hold' + (f' against {args.base}.' if args.base else '.'), flush=True)
+    print(f'{len(registry(config))} guard rules hold' + (f' against {args.base}.' if args.base else '.'), flush=True)
     for rule_id, (where, _) in sorted(config.enforced_elsewhere.items()):
         print(f'{rule_id} is configured to run in {where}; this command does not verify it.')
     if args.guards:
