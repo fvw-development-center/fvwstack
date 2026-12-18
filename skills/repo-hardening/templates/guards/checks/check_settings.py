@@ -1,0 +1,132 @@
+import json
+import unittest
+
+from checks.check_history import entry, history
+from checks.support import Repository, breaches
+from rules.options import parse
+from rules.settings import RULES
+
+RULE = RULES[0]
+BASE = {'test_command': [], 'size_limit': 500, 'size_extensions': ['.py', '.ts'], 'change_ref': r'#\d+'}
+NOW = dict(test_command=(), size_extensions=frozenset(('.py', '.ts')), change_ref=r'#\d+')
+NEEDS = ': loosening a guard needs a new "- **Changed:** <change>, <date>, <why>" line in the {} history entry'
+
+
+class GuardConfigTest(unittest.TestCase):
+    def found(self, now, history_now, history_before=None, base=BASE):
+        files = {'guards/HISTORY.md': history_before or history([entry('file-size')])}
+        if base is not None:
+            files['guards/config.json'] = base if isinstance(base, str) else json.dumps(base)
+        repository = Repository(files)
+        self.addCleanup(repository.close)
+        revision = repository.commit()
+        repository.write({'guards/HISTORY.md': history_now})
+        return sorted(m for _, _, m in breaches(RULE, repository.context(revision, **dict(NOW, **now))))
+
+    def test_loosening_without_a_recorded_change_is_refused(self):
+        self.assertEqual(self.found(dict(size_limit=5000, exclude=('src/',), size_extensions=frozenset(('.py',))),
+                                    history([entry('file-size')])), [
+            'exclude gained src/' + NEEDS.format('file-size'),
+            'size_extensions dropped .ts' + NEEDS.format('file-size'),
+            'size_limit rose from 500 to 5000' + NEEDS.format('file-size')])
+
+    def test_a_new_valid_record_allows_it_and_tightening_needs_none(self):
+        recorded = history([entry('file-size', Changed='#7, 2026-02-01, generated code moved to src/gen.')])
+        self.assertEqual(self.found(dict(exclude=('src/gen/',)), recorded), [])
+        self.assertEqual(self.found(dict(size_limit=300), history([entry('file-size')])), [])
+
+    def test_blank_placeholder_or_repeated_records_do_not_count(self):
+        for changed in ('', '<change>, <date>, <what and why>', '#PR, YYYY-MM-DD, why'):
+            with self.subTest(changed=changed):
+                found = self.found(dict(size_limit=5000), history([entry('file-size', Changed=changed)]))
+                self.assertEqual(len(found), 1)
+        before = history([entry('file-size', Changed='#7, 2026-02-01, an earlier reason.')])
+        self.assertEqual(len(self.found(dict(size_limit=5000), before, history_before=before)), 1)
+
+    def test_reformatting_an_old_record_is_not_a_new_one(self):
+        before = history([entry('file-size', Changed='#7, 2026-12-01, excluded generated fixtures.')])
+        for now in ('#7, 2026-12-01,  excluded generated fixtures.', '#7, 2026-12-01; excluded generated fixtures.'):
+            with self.subTest(now=now):
+                self.assertEqual(len(self.found(dict(size_limit=5000), history([entry('file-size', Changed=now)]),
+                                                history_before=before)), 1)
+        both = history([entry('file-size', Changed='#7, 2026-12-01, excluded generated fixtures.')
+                        .replace('\n\n', '\n- **Changed:** #8, 2026-12-02, limit raised for parsers.\n\n')])
+        self.assertEqual(self.found(dict(size_limit=5000), both, history_before=before), [])
+
+    def test_only_a_record_the_base_did_not_have_counts(self):
+        old = '#7, 2026-12-01, excluded generated fixtures.'
+        before = history([entry('file-size', Changed=old)])
+
+        def with_lines(*values):
+            text = entry('file-size', Changed=values[0])
+            for value in values[1:]:
+                text = text.replace('\n\n', f'\n- **Changed:** {value}\n\n')
+            return history([text])
+
+        self.assertEqual(len(self.found(dict(size_limit=5000), with_lines(old), history_before=before)), 1)
+        overwritten = with_lines('#8, 2026-12-18, raised limit to support tests.')
+        self.assertEqual(len(self.found(dict(size_limit=5000), overwritten, history_before=before)), 1)
+        # A reused id with a new date and reason is a new decision; guard-history keeps old lines unedited.
+        self.assertEqual(self.found(dict(size_limit=5000), with_lines(old, '#7, 2026-12-18, parsers are generated.'),
+                                    history_before=before), [])
+
+    def test_changing_change_ref_neither_creates_nor_removes_records(self):
+        old = 'local-old, 2026-12-01, excluded generated fixtures.'
+        before = history([entry('file-size', Changed=old)])
+        narrow, wide = r'#\d+', r'#\d+|local-[a-z]+'
+        # The old record was outside the base's pattern; widening it now does not make it new.
+        self.assertEqual(len(self.found(dict(size_limit=5000, change_ref=wide), before, history_before=before,
+                                        base=dict(BASE, change_ref=narrow))), 2)  # the limit and change_ref
+        # Narrowing it does not hide the old record from the count, so one added decision is enough.
+        added = history([entry('file-size', Changed=old).replace(
+            '\n\n', '\n- **Changed:** #11, 2026-12-18, parsers are generated.\n\n')])
+        found = self.found(dict(size_limit=5000, change_ref=narrow), added, history_before=before,
+                           base=dict(BASE, change_ref=wide))
+        self.assertNotIn('size_limit rose from 500 to 5000' + NEEDS.format('file-size'), found)
+
+    def test_test_command_and_enforcement_location_changes_need_records(self):
+        self.assertEqual(self.found(dict(test_command=('true',)), history([entry('file-size')])),
+                         ['test_command changed (runtime rules and the product tests run through it)'
+                          + NEEDS.format('guard-config')])
+        base = dict(BASE, enforced_elsewhere={'no-debug': ['test_command', 'hook.ts']})
+        self.assertEqual(self.found(dict(enforced_elsewhere={'no-debug': ('ci:lint', 'hook.ts')}),
+                                    history([entry('file-size')]), base=base),
+                         ['no-debug moved from test_command to ci:lint' + NEEDS.format('no-debug')])
+
+    def test_unset_and_empty_test_commands_differ(self):
+        self.assertEqual(self.found(dict(test_command=()), history([entry('file-size')]), base=dict(BASE, test_command=None)),
+                         ['test_command changed (runtime rules and the product tests run through it)'
+                          + NEEDS.format('guard-config')])
+
+    def test_settings_the_base_did_not_set_are_compared_with_the_defaults(self):
+        self.assertEqual(self.found(dict(size_limit=600, size_extensions=parse('{}')[0].size_extensions, change_ref=parse('{}')[0].change_ref),
+                                    history([entry('file-size')]), base={'test_command': []}),
+                         ['size_limit rose from 500 to 600' + NEEDS.format('file-size')])
+
+    def test_base_settings_that_are_not_data_or_are_malformed_are_reported_not_run(self):
+        for base in ('import os  # code, not data', json.dumps(dict(BASE, enforced_elsewhere={'no-debug': []}))):
+            with self.subTest(base=base):
+                found = self.found({}, history([entry('file-size')]), base=base)
+                self.assertEqual(len(found), 1)
+                self.assertTrue(found[0].startswith('cannot read the base settings: guards/config.json at '))
+
+    def test_nothing_is_compared_when_the_base_has_no_settings(self):
+        self.assertEqual(self.found(dict(size_limit=5000), history([entry('file-size')]), base=None), [])
+
+
+class SettingsFileTest(unittest.TestCase):
+    def test_comments_defaults_and_validation(self):
+        config, keys = parse('{"_about": "x", "test_command": ["npm", "test"], "size_extensions": [".TS"]}')
+        self.assertEqual((config.test_command, config.size_extensions, config.size_limit, keys),
+                         (('npm', 'test'), frozenset({'.ts'}), 500, frozenset({'test_command', 'size_extensions'})))
+        self.assertEqual(parse('{"size_extensions": ["ts", ".Go"]}')[0].size_extensions, frozenset({'.ts', '.go'}))
+        for bad in ('[]', '{"size_limit": "500"}', '{"exclude": "vendor/"}', '{"colour": 1}', '{"test_command": [""]}',
+                    '{"change_ref": "local-["}', '{"size_extensions": ["src/*.ts"]}',
+                    '{"enforced_elsewhere": {"no-debug": []}}', '{"enforced_elsewhere": {"no-debug": ["hook", "a.ts"]}}',
+                    '{"enforced_elsewhere": {"no-debug": ["test_command", "a.ts", "b.ts"]}}'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad)
+
+
+if __name__ == '__main__':
+    unittest.main()
