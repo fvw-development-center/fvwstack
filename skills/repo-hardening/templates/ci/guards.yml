@@ -27,7 +27,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.9', '3.x']  # the kit's minimum, and the latest
+        # The latest Python runs everything; the kit's 3.9 floor runs only the guards and their checks,
+        # so the product tests run once. Each leg is its own required-check name in branch protection.
+        include:
+          - python: '3.x'
+            scope: ''
+          - python: '3.9'
+            scope: '--checks'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -39,11 +45,16 @@ jobs:
       - name: Guards and tests
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          EVENT: ${{ github.event_name }}
+          SCOPE: ${{ matrix.scope }}
         run: |
-          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            python3 guards/run.py --base "$BASE"
+          if [ "$EVENT" = pull_request ]; then
+            # A pull request always compares with its base; an unreadable base fails the job (exit 2).
+            python3 guards/run.py $SCOPE --base "$BASE"
+          elif [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            python3 guards/run.py $SCOPE --base "$BASE"
           else
-            # First push, or a force push whose previous head is gone: nothing to compare with.
+            # A first push, or a force push whose previous head is gone: nothing to compare with.
             echo "::warning::no base revision to compare with; ratchets checked for freshness only"
-            python3 guards/run.py
+            python3 guards/run.py $SCOPE
           fi

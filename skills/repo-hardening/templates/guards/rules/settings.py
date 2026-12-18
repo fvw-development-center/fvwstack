@@ -1,26 +1,16 @@
-"""guard-config: with a base, the guards' configuration only loosens when HISTORY.md records why.
+"""guard-config: with a base, guards/config.json only loosens when HISTORY.md records why.
 
 Loosening means a higher size_limit, a new exclude prefix, a dropped size extension, a moved baseline
-or history file, a different change_ref, or a rule removed from enforced_elsewhere. Each needs a new
-`- **Changed:** <change>, <date>, <what and why>` line in the affected rule's history entry.
+or history file, a different change_ref, a rule removed from enforced_elsewhere or moved to another
+place, or any change to test_command (runtime rules and the product tests run through it). Each
+needs a new valid `- **Changed:** <change>, <date>, <what and why>` line in the affected rule's
+history entry. The base's settings are read as data, never run. A setting the base file did not
+set is compared with the kit's default. A moved data file is still compared with its old path by
+the rule that owns it, so a recorded move never resets a ratchet.
 """
-import re
-import types
-
-from .history import parse
-from .kit import Rule, read, text_at_base
-
-CONFIG_FILE = 'guards/config.py'
-CHANGED = re.compile(r'^- \*\*Changed:\*\*\s*\S', re.MULTILINE)
-
-
-def base_config(context):
-    source = text_at_base(context, CONFIG_FILE)
-    if source is None:
-        return None
-    module = types.ModuleType('guards_config_at_base')
-    exec(compile(source, f'{CONFIG_FILE}@{context.base}', 'exec'), module.__dict__)
-    return module.CONFIG
+from .history import parse, valid_changes
+from .kit import Rule, base_config, base_path, read, text_at_base
+from .options import CONFIG_FILE
 
 
 def loosened(before, now):
@@ -31,43 +21,48 @@ def loosened(before, now):
         yield 'file-size', f'exclude gained {prefix}'
     for suffix in sorted(set(before.size_extensions) - set(now.size_extensions)):
         yield 'file-size', f'size_extensions dropped {suffix}'
-    if now.size_baseline != before.size_baseline:
-        yield 'file-size', f'size_baseline moved from {before.size_baseline} to {now.size_baseline}'
-    if now.history != before.history:
-        yield 'guard-history', f'history moved from {before.history} to {now.history}'
-    if now.change_ref != before.change_ref:
-        yield 'guard-history', 'change_ref changed'
-    for rule_id in sorted(set(before.enforced_elsewhere) - set(now.enforced_elsewhere)):
-        yield rule_id, f'{rule_id} left enforced_elsewhere'
+    for name, rule_id in (('size_baseline', 'file-size'), ('history', 'guard-history'), ('change_ref', 'guard-history')):
+        if getattr(now, name) != getattr(before, name):
+            yield rule_id, f'{name} changed'
+    for rule_id, where in sorted(before.enforced_elsewhere.items()):
+        if rule_id not in now.enforced_elsewhere:
+            yield rule_id, f'{rule_id} left enforced_elsewhere'
+        elif now.enforced_elsewhere[rule_id] != where:
+            yield rule_id, f'{rule_id} moved from {where[0]} to {now.enforced_elsewhere[rule_id][0]}'
+    if tuple(now.test_command or ()) != tuple(before.test_command or ()):
+        yield 'guard-config', 'test_command changed (runtime rules and the product tests run through it)'
 
 
-def changed_lines(text, rule_id):
+def records(text, rule_id, change_ref):
+    """The valid Changed lines in one rule's entry, as a set."""
     parsed = parse(text) if text is not None else None
     if parsed is None:
-        return 0
+        return set()
     for section in parsed[0].values():
         if rule_id in section:
-            return len(CHANGED.findall(section[rule_id][2]))
-    return 0
+            return set(valid_changes(section[rule_id][2], change_ref))
+    return set()
 
 
 def checked(context):
     if not context.base:
         return
+    where = context.root / CONFIG_FILE
     try:
         before = base_config(context)
-    except Exception as error:  # the base's own configuration is code: report it, never pass silently
-        yield context.root / CONFIG_FILE, 1, f'cannot load {CONFIG_FILE} at {context.base}: {error}'
+    except ValueError as error:
+        yield where, 1, f'cannot read the base settings: {error}'
         return
     if before is None:
         return
     history_now = context.root / context.config.history
     now_text = read(history_now) if history_now.is_file() else None
-    base_text = text_at_base(context, before.history)
-    for rule_id, what in loosened(before, context.config):
-        if changed_lines(now_text, rule_id) <= changed_lines(base_text, rule_id):
-            yield context.root / CONFIG_FILE, 1, (f'{what}: loosening a guard needs a new "- **Changed:** <change>, '
-                                                  f'<date>, <why>" line in the {rule_id} history entry')
+    base_text = text_at_base(context, base_path(context, 'history'))
+    change_ref = context.config.change_ref
+    for rule_id, what in loosened(before[0], context.config):
+        if not records(now_text, rule_id, change_ref) - records(base_text, rule_id, change_ref):
+            yield where, 1, (f'{what}: loosening a guard needs a new "- **Changed:** <change>, <date>, <why>" line '
+                             f'in the {rule_id} history entry')
 
 
 RULES = (

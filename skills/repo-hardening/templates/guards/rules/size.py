@@ -1,12 +1,13 @@
 """file-size: source files stay under a limit; existing large files sit in a baseline that only shrinks.
 
 The baseline ({"path": lines}) is never deleted: an empty baseline means the rule is strict. With a
-base revision (CI passes the PR base), entries may only disappear or go down, never appear or grow.
+base revision (CI passes the PR base), entries may only disappear or go down, never appear or grow;
+a baseline that moved is compared with its old path at the base.
 Without a base, only freshness is checked, so a local run cannot prove monotonicity.
 """
 import json
 
-from .kit import Rule, at_base, owned_files, read, relative, text_at_base
+from .kit import Rule, at_base, base_path, owned_files, read, relative, text_at_base
 
 
 def lines(path):
@@ -27,16 +28,17 @@ def load(raw, where):
 def oversized(context):
     config = context.config
     baseline_path = context.root / config.size_baseline
+    before_rel = base_path(context, 'size_baseline') if context.base else None
     if not baseline_path.is_file():
-        if context.base and at_base(context, config.size_baseline) is not None:
+        if context.base and at_base(context, before_rel) is not None:
             yield baseline_path, 1, 'the baseline was deleted: keep it, empty ({}) once no file is over the limit'
         else:
             yield baseline_path, 1, 'missing: create it with the files over the limit today, or {} if none'
         return
     try:
         baseline = load(read(baseline_path), config.size_baseline)
-        raw = text_at_base(context, config.size_baseline) if context.base else None
-        before = load(raw, f'{config.size_baseline} at {context.base}') if raw is not None else None
+        raw = text_at_base(context, before_rel) if context.base else None  # where it was, if it moved
+        before = load(raw, f'{before_rel} at {context.base}') if raw is not None else None
     except ValueError as error:
         yield baseline_path, 1, str(error)
         return

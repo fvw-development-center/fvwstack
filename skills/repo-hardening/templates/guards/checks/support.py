@@ -3,19 +3,22 @@
 Importing this module removes every inherited GIT_* variable (GIT_DIR, GIT_INDEX_FILE, injected
 -c settings...) and the user's global and system Git configuration from this process, so no check
 can touch the repository that runs it, and global ignores or hooks cannot change a result. The
-checks use the kit's default Config, never the adopter's guards/config.py.
+checks use the kit's default Config (rules/options.py), never the adopter's guards/config.py.
 """
+import atexit
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
 for _key in [key for key in os.environ if key.startswith('GIT_')]:
     del os.environ[_key]
 _HOME = tempfile.mkdtemp(prefix='guards-git-home-')
+atexit.register(shutil.rmtree, _HOME, ignore_errors=True)
 os.environ.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, XDG_CONFIG_HOME=_HOME)
 
-from config import Config  # noqa: E402
+from rules.options import Config  # noqa: E402
 from rules.kit import Context, relative  # noqa: E402
 
 IDENTITY = ('-c', 'user.name=guards', '-c', 'user.email=guards@example.invalid', '-c', 'commit.gpgsign=false')

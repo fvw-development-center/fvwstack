@@ -62,6 +62,13 @@ class HistoryTest(unittest.TestCase):
         text = history([entry('a'), '```markdown\n### example\n- **Scope:** code\n```\n\n'])
         self.assertEqual(self.found(text), [])
 
+    def test_changed_lines_name_the_change_date_and_reason(self):
+        good = entry('a', Changed='#7, 2026-02-01, generated code moved.')
+        self.assertEqual(self.found(history([good])), [])
+        bad = entry('a', Changed='<change>, <date>, <what and why>')
+        self.assertEqual(self.found(history([bad])), [
+            'a: each Changed line gives the change, the date and the reason, e.g. "#12, 2026-01-31, generated code moved"'])
+
     def test_a_retired_entry_needs_its_reason(self):
         text = history([entry('a')], [entry('old', retired='#9, 2026-02-03')])
         self.assertEqual(self.found(text), ['old: Retired gives the reason after the change and date'])
@@ -70,10 +77,14 @@ class HistoryTest(unittest.TestCase):
         text = history([entry('a'), entry('no-debug', scope='tests')])
         files = {'eslint.config.js': '// no-debugger\n', 'conftest.py': '# rule: no-debug\n'}
         self.assertEqual(self.found(text, files=files, enforced_elsewhere={'no-debug': ('ci:lint', 'eslint.config.js')}),
-                         ['no-debug is said to be configured in eslint.config.js, which does not name it: fix config.py'])
+                         ['no-debug is said to be configured in eslint.config.js, which does not name it: fix guards/config.json'])
         self.assertEqual(self.found(text, files=files, enforced_elsewhere={'no-debug': ('lint', 'conftest.py')}),
-                         ["no-debug: enforced_elsewhere takes ('test_command' or 'ci:<job>', file): fix config.py"])
-        self.assertEqual(self.found(text, files=files, enforced_elsewhere={'no-debug': ('test_command', 'conftest.py')}), [])
+                         ["no-debug: enforced_elsewhere takes ('test_command' or 'ci:<job>', file): fix guards/config.json"])
+        self.assertEqual(self.found(text, files=files, test_command=('pytest',),
+                                    enforced_elsewhere={'no-debug': ('test_command', 'conftest.py')}), [])
+        self.assertEqual(self.found(text, files=files, test_command=(),
+                                    enforced_elsewhere={'no-debug': ('test_command', 'conftest.py')}),
+                         ['no-debug is said to run in test_command, which runs nothing: set test_command or move the rule'])
 
     def test_against_the_base_entries_may_retire_but_never_disappear(self):
         before = history([entry('a'), entry('b')])

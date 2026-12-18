@@ -25,7 +25,7 @@ A text search is rarely exact for code: it misses aliases and matches comments a
 Every rule has a history entry wherever it runs. Bring linter rules into the one command in either of two ways:
 
 - **Wrap the tool** with `command_rule(id, scope, forbids, argv)` in `guards/rules/`. The runner resolves the program on PATH, runs it from the root and reports each `path:line[:column]: message` line it prints as a breach (absolute, relative and Windows drive paths). A missing tool, or a failing run with no parseable line, is a breach, never a pass. Prefer this: the guard command then really enforces the rule.
-- **Record where it runs** in `enforced_elsewhere` in `guards/config.py`: `rule id -> ('test_command', hook file)` for a test-runner hook the product tests load, or `('ci:<job name>', config file)` for a separate required CI job. The runner prints these as enforced elsewhere, and `guard-history` checks that the file exists and names the id as a whole word. That is a reference, not proof: prove the rule through its real path (below) and confirm the CI job is required.
+- **Record where it runs** in `enforced_elsewhere` in `guards/config.json`: `"rule-id": ["test_command", "hook file"]` for a test-runner hook the product tests load (refused while `test_command` runs nothing), or `["ci:<job name>", "config file"]` for a separate required CI job. The runner prints these as configured elsewhere and not verified by it, and `guard-history` checks that the file exists and names the id as a whole word. That is a reference, not proof: prove the rule through its real path (below) and confirm the CI job is required.
 
 The kit's static rules run before any test. Runtime rules run inside the target's tests, so the runner reaches them through `test_command`.
 
@@ -47,7 +47,7 @@ When there are too many breaches to fix at once, use a **ratchet**:
 
 `file-size` in the kit implements this for file sizes. Copy its shape for other ratchets.
 
-A ratchet can also be emptied through configuration: a higher limit, a new exclusion, a dropped extension. With `--base`, the `guard-config` rule refuses any loosening of `guards/config.py` unless the affected rule's history entry gains a `- **Changed:** <change>, <date>, <why>` line in the same change. Ask the owner to protect `guards/` with CODEOWNERS or required review as well; a rule cannot fully guard its own code.
+A ratchet can also be emptied through configuration: a higher limit, a new exclusion, a dropped extension. With `--base`, the `guard-config` rule refuses any loosening of `guards/config.json` (including any change to `test_command` or to where an external rule runs) unless the affected rule's history entry gains a new valid `- **Changed:** <change>, <date>, <why>` line in the same change. It reads the base settings as data and never runs code from the base; a moved baseline or history is compared with its old path. Ask the owner to protect `guards/` with CODEOWNERS or required review as well; a rule cannot fully guard its own code.
 
 ## The history file
 
@@ -62,7 +62,7 @@ A ratchet can also be emptied through configuration: a higher limit, a new exclu
 - **Comply:** what to do instead, and how to declare an exception if one is allowed.
 ```
 
-A retired entry moves to Retired and adds `- **Retired:** #34, 2026-03-01, the reason.` A loosened configuration adds `- **Changed:** ...` lines. Name the change by whatever the repository has: a PR, a merge request, a commit, a tracker id, or `local-<name>` before a PR exists or without hosting (`change_ref` in `guards/config.py` sets the accepted forms). The `guard-history` rule refuses: missing or placeholder fields, an unknown scope or one that differs from the registered rule, an id in both sections or twice, an Active entry nothing enforces, a rule without an Active entry, and, with `--base`, any entry present at the base and missing now. Fenced examples in the history are not entries. Read the history before adding a rule, so you extend an existing one instead of duplicating it.
+A retired entry moves to Retired and adds `- **Retired:** #34, 2026-03-01, the reason.` A loosened configuration adds `- **Changed:** ...` lines. Name the change by whatever the repository has: a PR, a merge request, a commit, a tracker id, or `local-<name>` before a PR exists or without hosting (`change_ref` in `guards/config.json` sets the accepted forms). The `guard-history` rule refuses: missing or placeholder fields, an unknown scope or one that differs from the registered rule, an id in both sections or twice, an Active entry nothing enforces, a rule without an Active entry, and, with `--base`, any entry present at the base and missing now. Fenced examples in the history are not entries. Read the history before adding a rule, so you extend an existing one instead of duplicating it.
 
 ## Never weaken a guard silently
 

@@ -10,6 +10,7 @@ TARGETS = {
                       '<a id="custom-anchor"></a>\n\nUse `<a id="not-an-anchor">` in code.\n'),
     'docs/space name.md': '# Space\n',
     'docs/p(a).md': '# Parens\n',
+    'docs/guide(v2).md': '# Two\n',
     'src/main.go': 'package main\n',
     '.gitignore': 'local.md\n',
 }
@@ -32,6 +33,7 @@ class LinksTest(unittest.TestCase):
             '[i](docs/guide.md#set-up-the-cli-fast) [j](docs/guide.md#set-up-the-cli-fast-1) [k](docs/guide.md#other-title)',
             '[l](docs/guide.md#custom-anchor) [m](src/main.go#L1) [n](/docs/guide.md "Title") ![o](docs/)',
             '[p](#top) and `[q](missing.md)` and ``[r](`missing.md`)``',
+            r'[esc](docs/guide\(v2\).md) [plain](docs/guide(v2).md)',
             '[s](docs/guide.md#a) [t](docs/guide.md#a-1) [u](docs/guide.md#a-2) [v](docs/guide.md#the-__init__-module)',
             r'An escaped \[w](gone.md), a bare ](word) and a [x] [y][ref] reference use.',
             '', '# Top', '', '[def]: docs/guide.md#guide',
@@ -78,6 +80,22 @@ class LinksTest(unittest.TestCase):
             (13, 'link to local.md, which the repository does not hold (ignored, or outside it): fix or remove it'),
             (13, 'link to section #not-an-anchor, which docs/guide.md does not have: fix the anchor'),
         ])
+
+    def test_a_comment_opener_in_code_and_a_stray_backtick_in_a_list_hide_nothing(self):
+        readme = '\n'.join((
+            'Comment with the opener `<!--`.', '[gone](missing-1.md) and [t](doc.md#target)',
+            '- one ` stray', '- [gone](missing-2.md) and `code`',
+        ))
+        repository = self.repo(readme)
+        repository.write({'doc.md': 'Use `<!--` to open.\n\n## Target\n'})
+        self.assertEqual(self.found(readme, repository), [
+            (2, 'link to missing-1.md, which does not exist: fix or remove it'),
+            (4, 'link to missing-2.md, which does not exist: fix or remove it')])
+
+    def test_links_into_excluded_folders_are_accepted(self):
+        repository = self.repo('[lib](vendor/lib/LICENSE)\n')
+        repository.write({'vendor/lib/LICENSE': 'MIT\n'})
+        self.assertEqual([m for _, _, m in breaches(RULE, repository.context(exclude=('vendor/',)))], [])
 
     def test_a_symlink_leading_outside_is_not_followed(self):
         outside = Repository({'ext.md': '# Secret\n'})

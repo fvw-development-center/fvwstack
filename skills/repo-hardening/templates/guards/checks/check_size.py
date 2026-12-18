@@ -59,6 +59,16 @@ class FileSizeTest(unittest.TestCase):
             'new.ts is new in the baseline: the baseline only shrinks; split the file '
             '(a renamed large file is split, not carried over)'])
 
+    def test_a_moved_baseline_is_compared_with_its_old_path(self):
+        repository = self.repo({'big.py': lines(12), 'guards/config.json': '{"size_baseline": "guards/size-baseline.json"}'},
+                               {'big.py': 12})
+        base = repository.commit()
+        repository.git('mv', 'guards/size-baseline.json', 'guards/sizes.json')
+        repository.write({'big.py': lines(13), 'guards/sizes.json': json.dumps({'big.py': 13}),
+                          'guards/config.json': '{"size_baseline": "guards/sizes.json"}'})
+        self.assertEqual(self.messages(repository, base=base, size_baseline='guards/sizes.json'),
+                         ['big.py rose from 12 to 13: the baseline only shrinks'])
+
     def test_the_base_is_read_from_a_root_below_the_git_top_level(self):
         repository = self.repo({'pkg/big.ts': lines(12)}, {'big.ts': 12}, at='pkg/guards/size-baseline.json')
         base = repository.commit()

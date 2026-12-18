@@ -1,0 +1,12 @@
+{
+  "_about": "This repository's guard settings. Keys starting with _ are comments; defaults are in rules/options.py. With --base, guard-config refuses loosening any value unless HISTORY.md records why.",
+  "_test_command": "The repository's own tests, run from its root after the guards and their checks, as a list, e.g. [\"npm\", \"test\"], [\"go\", \"test\", \"./...\"], [\"./gradlew\", \"test\"]. null stops the runner until it is set; [] runs no product tests (say why here).",
+  "test_command": null,
+  "_exclude": "Path prefixes the repository does not own (vendored or generated code). The size rule skips them; links may still point into them. Git-ignored files are never checked.",
+  "exclude": [],
+  "_size_limit": "Lines a source file may hold. Choose it from this repository's own distribution and record why in HISTORY.md.",
+  "size_limit": 500,
+  "_size_extensions": "Optional: this repository's source extensions, e.g. [\".ts\", \".tsx\"]. Omitted means the broad default list in rules/options.py.",
+  "_enforced_elsewhere": "Rules recorded in HISTORY.md but run by something else: {\"rule-id\": [\"test_command\" or \"ci:<job name>\", \"file that configures it\"]}. The file must name the rule id. A reference, not proof: prove each rule through its real path.",
+  "enforced_elsewhere": {}
+}

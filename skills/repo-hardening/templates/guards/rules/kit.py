@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from typing import Callable, Iterable, Mapping, Optional, Tuple
 
-from config import CONFIG, Config
+from .options import CONFIG_FILE, Config, parse
 
 Breach = Tuple[Path, int, str]  # (path, line, message)
 
@@ -20,7 +20,7 @@ class GuardError(Exception):
 class Context:
     root: Path
     base: Optional[str] = None  # a Git revision the change is compared with, e.g. the PR base
-    config: Config = CONFIG
+    config: Config = field(default_factory=Config)
     rules: Mapping[str, str] = field(default_factory=dict)  # registered rule id -> its scope
 
 
@@ -44,14 +44,14 @@ def git(root, *args, check=True):
     return result
 
 
-def owned_files(context, suffixes=None):
+def owned_files(context, suffixes=None, honor_exclude=True):
     """Tracked and untracked-but-not-ignored regular files under the root, minus exclusions and symlinks.
 
     Git does the walk, so ignored trees (builds, dependencies, local output) are never entered.
     """
     out = git(context.root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.').stdout
     for rel in sorted(set(out.decode('utf-8', errors='replace').split('\0')) - {''}):
-        if any(rel == prefix.rstrip('/') or rel.startswith(prefix.rstrip('/') + '/') for prefix in context.config.exclude):
+        if honor_exclude and any(rel == prefix.rstrip('/') or rel.startswith(prefix.rstrip('/') + '/') for prefix in context.config.exclude):
             continue
         path = context.root / rel
         if suffixes is not None and path.suffix.lower() not in suffixes:
@@ -78,19 +78,46 @@ def text_at_base(context, rel):
     return None if raw is None else raw.decode('utf-8', errors='replace').replace('\r\n', '\n')
 
 
+def base_config(context):
+    """(Config, the keys it sets) from guards/config.json at the base, or None without a base or file."""
+    if not context.base:
+        return None
+    text = text_at_base(context, CONFIG_FILE)
+    return None if text is None else parse(text, f'{CONFIG_FILE} at {context.base}')
+
+
+def base_path(context, name):
+    """Where a data file was at the base: the base's setting when it set one, else the current one."""
+    before = base_config(context)
+    if before is not None and name in before[1]:
+        return getattr(before[0], name)
+    return getattr(context.config, name)
+
+
 def verify_base(root, base):
     if git(root, 'rev-parse', '--verify', '--quiet', f'{base}^{{commit}}', check=False).returncode:
         raise GuardError(f'base revision {base!r} is not available: fetch it (CI: fetch-depth: 0) or omit --base')
 
 
 def relative(root, path):
-    """The path as the repository names it, with forward slashes on every platform, without following links."""
-    return PurePosixPath(*Path(os.path.relpath(os.path.abspath(path), os.path.abspath(root))).parts).as_posix()
+    """The path as the repository names it, with forward slashes on every platform, without following links.
+
+    A path on another volume (Windows) cannot be relative; it is reported absolute, with forward slashes.
+    """
+    try:
+        return PurePosixPath(*Path(os.path.relpath(os.path.abspath(path), os.path.abspath(root))).parts).as_posix()
+    except ValueError:
+        return Path(path).as_posix()
 
 
-def program(argv):
-    """argv with its program resolved on PATH (npm.cmd on Windows), or None when it is not installed."""
-    found = shutil.which(argv[0])
+def program(argv, root):
+    """argv with its program resolved, or None when it is not installed.
+
+    A bare name is looked up on PATH (npm.cmd on Windows); a relative path such as ./gradlew is taken
+    from the repository root, wherever the runner was started.
+    """
+    name = argv[0]
+    found = shutil.which(os.path.join(root, name) if os.path.dirname(name) else name)
     return [found, *argv[1:]] if found else None
 
 
@@ -104,7 +131,7 @@ def command_rule(rule_id, scope, forbids, argv, pattern=LINT_LINE, advice=''):
     message) is a breach; a failing exit without any matching line is reported as one breach.
     """
     def check(context):
-        resolved = program(argv)
+        resolved = program(argv, context.root)
         if resolved is None:
             yield context.root, 0, f'{argv[0]} is not installed: install it, or retire the rule in HISTORY.md'
             return

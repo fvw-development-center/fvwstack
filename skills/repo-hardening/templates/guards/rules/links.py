@@ -7,11 +7,11 @@ through command_rule instead and retire this rule.
 Checked: inline links and images (titles, <angle> destinations, balanced parentheses, backslash
 escapes), reference definitions, percent-encoded paths, queries, repository-absolute paths (/x),
 and anchors in Markdown targets (GitHub heading slugs with collision suffixes, id/name attributes).
-A target must be a file or folder the repository owns (tracked, or untracked and not ignored) and
-stay inside it after resolving symlinks.
+A target must be a file or folder the repository holds (tracked, or untracked and not ignored,
+including excluded vendored paths) and stay inside it after resolving symlinks.
 
 Skipped: fenced code (any length of ` or ~, also inside block quotes), indented code blocks, code
-spans (also across lines of one paragraph), HTML comments, URLs with a scheme, HTML links,
+spans (also across lines of one paragraph or list item), HTML comments, URLs with a scheme, HTML links,
 reference-style uses ([text][ref]; their definitions are checked), links split across lines, and
 anchors into non-Markdown files (#L10). Not modelled: list-item fences indented four or more spaces,
 anchors produced by HTML headings, and raw HTML blocks.
@@ -35,22 +35,28 @@ SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
 EXPLICIT_ANCHOR = re.compile(r'''<[A-Za-z][^>]*?\s(?:id|name)\s*=\s*["']([^"']+)["']''')
 
 
+def _blank(match):
+    return re.sub(r'[^\n]', ' ', match[0])
+
+
 def _code_blocks(text):
-    """Each line as (number, line without quote markers), or None inside code blocks and comments."""
+    """Each line as (number, line without quote markers or None inside code, quote depth)."""
     fence, comment = None, False
     previous_blank, in_indented, in_list = True, False, False
     for number, raw in enumerate(text.split('\n'), 1):
-        line = QUOTE.sub('', raw)
+        quote = QUOTE.match(raw)
+        depth = quote[0].count('>') if quote else 0
+        line = raw[quote.end():] if quote else raw
         if fence:
             closing = FENCE.match(line)
             if closing and closing[1][0] == fence[0] and len(closing[1]) >= len(fence) and not closing[2].strip():
                 fence = None
-            yield number, None
+            yield number, None, depth
             continue
         opening = FENCE.match(line)
         if opening and not comment and not (opening[1][0] == '`' and '`' in opening[2]):
             fence = opening[1]
-            yield number, None
+            yield number, None, depth
             continue
         kept, rest = '', line
         while rest:
@@ -63,7 +69,7 @@ def _code_blocks(text):
                     kept += ' ' * (end + 3)
                     rest, comment = rest[end + 3:], False
             else:
-                start = rest.find('<!--')
+                start = CODE_SPAN.sub(_blank, rest).find('<!--')  # an opener inside inline code is text
                 if start < 0:
                     kept, rest = kept + rest, ''
                 else:
@@ -78,23 +84,31 @@ def _code_blocks(text):
         elif not blank and not indented:
             in_list = False
         previous_blank = blank
-        yield number, None if in_indented else line
+        yield number, None if in_indented else line, depth
+
+
+BLOCK_START = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s|^ {0,3}#{1,6}\s|^\s*\|')
 
 
 def prose(text):
-    """(line number, line) outside code and comments, with code spans blanked, paragraph by paragraph."""
+    """(line number, line) outside code and comments, with code spans blanked, block by block.
+
+    A code span never crosses a blank line, a list item, a heading, a table row or a change of quote depth.
+    """
     paragraph = []
 
     def flush():
-        joined = CODE_SPAN.sub(lambda m: re.sub(r'[^\n]', ' ', m[0]), '\n'.join(line for _, line in paragraph))
+        joined = CODE_SPAN.sub(_blank, '\n'.join(line for _, line in paragraph))
         for (number, _), line in zip(paragraph, joined.split('\n')):
             yield number, line
         paragraph.clear()
 
-    for number, line in _code_blocks(text):
-        if line is None or not line.strip():
+    depth = 0
+    for number, line, quote in _code_blocks(text):
+        if line is None or not line.strip() or quote != depth or BLOCK_START.match(line):
             yield from flush()
-        else:
+        depth = quote
+        if line is not None and line.strip():
             paragraph.append((number, line))
     yield from flush()
 
@@ -181,7 +195,7 @@ class Targets:
 
     def __init__(self, context):
         self.root = os.path.realpath(context.root)
-        self.files = {relative(context.root, path) for path in owned_files(context)}
+        self.files = {relative(context.root, path) for path in owned_files(context, honor_exclude=False)}
         self.folders = {'.'} | {os.path.dirname(rel) or '.' for rel in self.files}
         for rel in list(self.folders):
             while rel not in ('', '.'):
@@ -196,8 +210,12 @@ class Targets:
         return rel if rel in self.files or rel in self.folders else None
 
 
+ESCAPED = re.compile(r'\\([!-/:-@\[-`{-~])')
+
+
 def resolve(context, targets, source, target):
     """None when the target is fine, else the problem."""
+    target = ESCAPED.sub(r'\1', target)  # CommonMark backslash escapes, e.g. guide\(v2\).md
     if not target or target.startswith('//') or SCHEME.match(target):
         return None
     target, _, fragment = target.partition('#')

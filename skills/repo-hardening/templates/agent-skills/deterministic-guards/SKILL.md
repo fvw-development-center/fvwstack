@@ -16,7 +16,7 @@ Every rule, why it exists and how to comply is in [guards/HISTORY.md](../../../g
 ## When a guard refuses your change
 
 1. Read the rule's entry in `guards/HISTORY.md`: what it prevents and how to comply.
-2. Fix the change so it complies. Do not delete, loosen, skip or bypass a rule, raise its baseline, widen its configuration, or move code somewhere the rule does not look.
+2. Fix the change so it complies. Do not delete, loosen, skip or bypass a rule, raise its baseline, widen its configuration (`guards/config.json`), or move code somewhere the rule does not look.
 3. If the rule is wrong, say so and stop. Changing a rule is its own reviewed change, with its history entry updated, never a side effect of the change it blocked.
 
 Before you hand off, run the full command, not only the fast one.

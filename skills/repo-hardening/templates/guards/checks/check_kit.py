@@ -1,4 +1,5 @@
 import importlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -8,10 +9,33 @@ import unittest
 
 from checks.check_history import entry, history
 from checks.support import Repository, breaches
-from rules.kit import command_rule
+from rules.kit import command_rule, program, relative
 
 KIT = Path(__file__).resolve().parents[1]
 NESTED = 'GUARDS_NESTED_RUN'
+
+
+class ProgramTest(unittest.TestCase):
+    def test_a_repository_wrapper_resolves_from_the_root_and_a_bare_name_from_path(self):
+        repository = Repository({'gradlew': '#!/bin/sh\nexit 0\n'})
+        self.addCleanup(repository.close)
+        os.chmod(repository.root / 'gradlew', 0o755)
+        self.assertEqual(program(['./gradlew', 'test'], repository.root)[1:], ['test'])
+        self.assertTrue(program(['./gradlew'], repository.root)[0].startswith(str(repository.root)))
+        self.assertIsNone(program(['./missing'], repository.root))
+        self.assertIsNotNone(program(['git', '--version'], repository.root))  # the kit needs Git on PATH
+
+    def test_a_path_on_another_volume_is_reported_absolute(self):
+        original = os.path.relpath
+
+        def other_volume(path, start=None):
+            raise ValueError('path is on mount D:, start on mount C:')
+
+        os.path.relpath = other_volume
+        try:
+            self.assertEqual(relative(KIT, '/elsewhere/x.ts'), '/elsewhere/x.ts')
+        finally:
+            os.path.relpath = original
 
 
 class CommandRuleTest(unittest.TestCase):
@@ -79,12 +103,16 @@ class AdoptionTest(unittest.TestCase):
         rules = ' + '.join(f'{m}.RULES' for m in ['history'] + sorted(kept))
         (guards / 'rules' / '__init__.py').write_text(
             f'from . import {imports}\n\nRULES = {rules}\n\n\ndef registry():\n    return RULES\n')
-        shutil.copy2(KIT / 'config.py', guards / 'config.py')
         if test_command == 'PRODUCT':
-            test_command = (sys.executable, 'product_test.py')
-        config = guards / 'config.py'
-        config.write_text(config.read_text() + f'\nCONFIG = Config(test_command={test_command!r})\n')
+            test_command = [sys.executable, 'product_test.py']
+        settings = {'_about': 'Adopted as SKILL.md says; non-ASCII on purpose: café.',
+                    'test_command': None if test_command is None else list(test_command),
+                    'exclude': ['vendor/'], 'size_extensions': ['.ts', '.py'],
+                    'enforced_elsewhere': {'no-debug': ['test_command', 'product_test.py']} if test_command else {}}
+        (guards / 'config.json').write_text(json.dumps(settings, ensure_ascii=False), encoding='utf-8')
         ids = {rule.id: rule.scope for rule in importlib.import_module('rules.history').RULES}
+        if test_command:
+            ids['no-debug'] = 'runtime'  # a rule the product tests' hook enforces
         for rule_list in kept.values():
             ids.update({rule.id: rule.scope for rule in rule_list})
         dropped = [rule for name, rule_list in modules.items() if name not in kept for rule in rule_list]
@@ -94,7 +122,8 @@ class AdoptionTest(unittest.TestCase):
                 [entry(rule.id, scope=rule.scope, Added='local-adopt-guards, 2026-01-01',
                        retired='local-adopt-guards, 2026-01-01, not needed here.') for rule in dropped]),
             'guards/size-baseline.json': '{}',
-            'product_test.py': 'import os\nwith open("product-ran.txt", "a") as f:\n    f.write(os.getcwd() + "\\n")\n',
+            'product_test.py': ('# The no-debug hook would live in the product tests.\nimport os\n'
+                                'with open("product-ran.txt", "a") as f:\n    f.write(os.getcwd() + "\\n")\n'),
             '.gitignore': 'product-ran.txt\n__pycache__/\n',
         })
         return repository
@@ -130,8 +159,9 @@ class AdoptionTest(unittest.TestCase):
         self.assertIn('is not available', result.stderr)
 
 
-@unittest.skipIf(os.environ.get(NESTED), 'already inside an adopted copy')
 class IsolationTest(unittest.TestCase):
+    """Runs in every copy too: it uses only checks every adoption keeps."""
+
     def test_checks_never_touch_the_calling_repository(self):
         outer = Repository({'staged.ts': 'x\n'})
         self.addCleanup(outer.close)
@@ -140,7 +170,7 @@ class IsolationTest(unittest.TestCase):
         outer.git('add', 'second.ts')
         env = dict(os.environ, GIT_DIR=str(outer.root / '.git'), GIT_INDEX_FILE=str(outer.root / '.git' / 'index'),
                    GIT_WORK_TREE=str(outer.root), **{NESTED: '1'})
-        command = [sys.executable, '-m', 'unittest', 'checks.check_size']
+        command = [sys.executable, '-m', 'unittest', 'checks.check_history']
         result = subprocess.run(command, cwd=KIT, env=env, capture_output=True, text=True, timeout=300)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(outer.git('ls-files').stdout.decode().split(), ['second.ts', 'staged.ts'])

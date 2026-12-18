@@ -6,8 +6,8 @@ it and why. With a base revision, every entry at the base is still present, Acti
 """
 import re
 
-from config import SCOPES
-from .kit import Rule, read, text_at_base
+from .kit import Rule, base_path, read, text_at_base
+from .options import SCOPES
 
 FIELDS = ('Scope', 'Added', 'Prevents', 'Incident', 'Comply')
 ENTRY = re.compile(r'^### (\S+)[ \t]*$', re.MULTILINE)
@@ -17,6 +17,16 @@ FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
 # The template's own markers: a value that is wholly <...>, or the #PR and YYYY-MM-DD stand-ins.
 PLACEHOLDER = re.compile(r'^<[^>]*>\.?$|#PR\b|YYYY-MM-DD|\bTODO\b|\bTBD\b')
 WHERE = re.compile(r'^(test_command|ci:\S.*)$')
+CHANGED = re.compile(r'^- \*\*Changed:\*\*[ \t]*(.*)$', re.MULTILINE)
+
+
+def dated(change_ref):
+    """A value that names a change and a date and then gives a reason."""
+    return re.compile(rf'{change_ref}, \d{{4}}-\d{{2}}-\d{{2}}[,;:]?\s+\S')
+
+
+def valid_changes(body, change_ref):
+    return [value for value in CHANGED.findall(body) if not PLACEHOLDER.search(value) and dated(change_ref).match(value)]
 
 
 def without_fences(text):
@@ -57,7 +67,7 @@ def parse(text):
     return sections, duplicates
 
 
-def complete(fields, retired, change_ref):
+def complete(fields, body, retired, change_ref):
     ref_and_date = re.compile(rf'{change_ref}, \d{{4}}-\d{{2}}-\d{{2}}')
     filled = {}
     for name in FIELDS + (('Retired',) if retired else ()):
@@ -71,20 +81,25 @@ def complete(fields, retired, change_ref):
     for name in ('Added', 'Retired'):
         if name in filled and not ref_and_date.match(filled[name]):
             yield f'{name} starts with the change and the date, e.g. "#12, 2026-01-31" or "local-adopt-guards, 2026-01-31"'
-    if 'Retired' in filled and ref_and_date.match(filled['Retired']) and not re.match(
-            rf'{change_ref}, \d{{4}}-\d{{2}}-\d{{2}}[,;:]?\s+\S', filled['Retired']):
+    if 'Retired' in filled and ref_and_date.match(filled['Retired']) and not dated(change_ref).match(filled['Retired']):
         yield 'Retired gives the reason after the change and date'
+    valid = valid_changes(body, change_ref)
+    for value in CHANGED.findall(body):
+        if value not in valid:
+            yield 'each Changed line gives the change, the date and the reason, e.g. "#12, 2026-01-31, generated code moved"'
 
 
 def elsewhere(context, path):
     """Problems with config.enforced_elsewhere."""
     for rule_id, value in context.config.enforced_elsewhere.items():
         if not (isinstance(value, tuple) and len(value) == 2 and WHERE.match(value[0])):
-            yield path, 1, f"{rule_id}: enforced_elsewhere takes ('test_command' or 'ci:<job>', file): fix config.py"
+            yield path, 1, f"{rule_id}: enforced_elsewhere takes ('test_command' or 'ci:<job>', file): fix guards/config.json"
             continue
+        if value[0] == 'test_command' and not context.config.test_command:
+            yield path, 1, f'{rule_id} is said to run in test_command, which runs nothing: set test_command or move the rule'
         target = context.root / value[1]
         if not target.is_file() or not re.search(rf'(?<![\w-]){re.escape(rule_id)}(?![\w-])', read(target)):
-            yield path, 1, f'{rule_id} is said to be configured in {value[1]}, which does not name it: fix config.py'
+            yield path, 1, f'{rule_id} is said to be configured in {value[1]}, which does not name it: fix guards/config.json'
 
 
 def checked(context):
@@ -101,8 +116,8 @@ def checked(context):
     for line, rule_id in duplicates:
         yield path, line, f'{rule_id} has more than one entry: keep one, in Active or Retired'
     for name, entries in sections.items():
-        for rule_id, (line, fields, _) in entries.items():
-            for problem in complete(fields, name == 'Retired', config.change_ref):
+        for rule_id, (line, fields, body) in entries.items():
+            for problem in complete(fields, body, name == 'Retired', config.change_ref):
                 yield path, line, f'{rule_id}: {problem}'
     yield from elsewhere(context, path)
     expected = set(context.rules) | set(config.enforced_elsewhere)
@@ -117,11 +132,12 @@ def checked(context):
         if recorded in SCOPES and recorded != scope:
             yield path, active[rule_id][0], f'{rule_id}: the rule is registered with scope {scope}, not {recorded}'
     if context.base:
-        raw = text_at_base(context, config.history)
+        before_rel = base_path(context, 'history')  # where the history was, if it moved
+        raw = text_at_base(context, before_rel)
         if raw is not None:
             before = parse(raw)
             if before is None:
-                yield path, 1, f'{config.history} at {context.base} has no Active and Retired sections to compare with'
+                yield path, 1, f'{before_rel} at {context.base} has no Active and Retired sections to compare with'
                 return
             now = set(active) | set(sections['Retired'])
             for rule_id in sorted((set(before[0]['Active']) | set(before[0]['Retired'])) - now):
