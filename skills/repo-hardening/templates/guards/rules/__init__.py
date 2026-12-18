@@ -1,7 +1,11 @@
-"""The registry: every rule the runner checks. Add a module's RULES here when you add one."""
-from . import history, links, size
+"""The registry: every rule the runner checks. Add a module's RULES here when you add one.
 
-RULES = size.RULES + links.RULES + history.RULES
+To drop a kit rule, remove it here, move its HISTORY.md entry to Retired, and delete its module and
+its check in guards/checks/ in the same change.
+"""
+from . import history, links, settings, size
+
+RULES = size.RULES + links.RULES + history.RULES + settings.RULES
 
 
 def registry():

@@ -3,19 +3,23 @@ name: deterministic-guards
 description: Work with this repository's deterministic guards. Use on every change here, and always when a guard refuses your change, when you fix a defect or review a change, or when you see a mistake a program could have refused.
 ---
 
+<!-- Installed by repo-hardening. Before committing: replace every {{...}} with this repository's
+facts, delete the lines that do not apply, and install at .agent/skills/deterministic-guards/SKILL.md
+(the relative links resolve from there). Delete this comment. -->
+
 # Deterministic guards
 
-This repository refuses known mistakes mechanically. `python3 guards/run.py` checks every guard rule, runs the guards' own tests, then runs the repository's tests; CI runs it on every pull request with `--base` set to the PR's base. Every rule, why it exists and how to comply is in [guards/HISTORY.md](../../../guards/HISTORY.md). Some rules are enforced by the repository's own linters or test hooks; `enforced_elsewhere` in `guards/config.py` says where.
+This repository refuses known mistakes mechanically. `{{guard command, e.g. python3 guards/run.py}}` runs every guard, the guards' own checks and the repository's tests; `{{fast command, e.g. python3 guards/run.py --guards}}` runs only the guards while you iterate. {{CI status, e.g. "CI runs the full command on every pull request, comparing with the PR base." or "CI is not set up yet; run the full command before every hand-off."}}
 
-The guards are written in Python, the repository need not be. Rules for one language's code usually live in that language's own tooling, and the history still records them.
+Every rule, why it exists and how to comply is in [guards/HISTORY.md](../../../guards/HISTORY.md). Rules about this repository's code may live in its own linters ({{linters and where they are configured}}) or test hooks ({{hook files}}); the history records them all.
 
 ## When a guard refuses your change
 
 1. Read the rule's entry in `guards/HISTORY.md`: what it prevents and how to comply.
-2. Fix the change so it complies. Do not delete, loosen, skip or bypass a rule, edit its baseline upward, or move code somewhere the rule does not look.
+2. Fix the change so it complies. Do not delete, loosen, skip or bypass a rule, raise its baseline, widen its configuration, or move code somewhere the rule does not look.
 3. If the rule is wrong, say so and stop. Changing a rule is its own reviewed change, with its history entry updated, never a side effect of the change it blocked.
 
-While iterating run `python3 guards/run.py --guards`. Before you hand off, run the full `python3 guards/run.py`.
+Before you hand off, run the full command, not only the fast one.
 
 ## When you fix slop, add a guard
 
@@ -27,21 +31,21 @@ A guard must be all of:
 2. **Exact.** No false positives on this repository. Legitimate exceptions are named in the rule with their reason, or declared at the site in a form a reviewer can check. Never silence a whole file or folder.
 3. **Actionable.** Its message says what to do instead.
 
-Anything that needs judgment (whether a design is right, who may decide, whether evidence means what it claims) is not a guard; leave it to review and say in your report why it could not be guarded.
+Anything that needs judgment (whether a design is right, who may decide, whether evidence means what it claims) is not a guard. {{If installed: "Route authority, recovery, eligibility and publication changes to [decision-ownership-review](../decision-ownership-review/SKILL.md)."}} Say in your report why it could not be guarded.
 
 ## Add the guard
 
 1. **Choose where it runs.**
-   - A rule about one language's code (imports, calls, syntax) goes in that language's linter or analyzer if it can express it exactly: for example ESLint `no-restricted-imports` or `no-restricted-syntax`, dependency-cruiser, Ruff or import-linter, golangci-lint or a `go/analysis` pass, Clippy, ArchUnit, Roslyn analyzers. Name it in `enforced_elsewhere`, or wrap the tool with `command_rule` in `guards/rules/` so its breaches come back through the runner.
-   - A rule about the repository (layout, file size, docs, configuration, generated files) goes in `guards/rules/` as a `Rule(id, scope, forbids, check)`. Its check yields `(path, line, message)`. List it in its module's `RULES` and add the module to `guards/rules/__init__.py`.
-   - A rule about what tests do while they run (start processes, call the network, sleep) goes in the test framework's hooks, with a per-test counter that fails the test and an explicit way to declare a budget. Record it in `enforced_elsewhere`.
-2. **Prove it.** Add a test that shows one breach it catches and one near miss it accepts, next to the rule (`guards/tests/` for kit rules, the linter's own test mechanism otherwise).
-3. **Run it on the repository.** Fix every existing breach in the same change, or declare each legitimate exception with its reason. If there are too many to fix now, use a ratchet: a committed baseline of today's breaches, keyed by what each one is (a path, an import pair), that the rule lets only shrink and that CI compares with the PR base. Never merge a rule the repository breaks.
-4. **Record it** in `guards/HISTORY.md` under Active: scope, the PR and date, what it prevents, the incident that motivated it (or "preventive" and why), and how to comply. The `guard-history` rule refuses an incomplete or missing entry.
-5. Run `python3 guards/run.py`.
+   - A rule about one language's code (imports, calls, syntax) goes in that language's linter or analyzer when it can express the rule exactly. {{This repository's linters and how they are run.}} Wrap the tool with `command_rule` in `guards/rules/` so its findings come back through the guard command, or, if it runs as its own required CI job, name it in `enforced_elsewhere`.
+   - A rule about the repository (layout, file size, docs, configuration, generated files) goes in `guards/rules/` as a `Rule(id, scope, forbids, check)` whose check yields `(path, line, message)`, registered in `guards/rules/__init__.py`.
+   - A rule about what tests do while they run (start processes, call the network, sleep) goes in the test framework's per-test hooks, with a counter that fails the test and an explicit way to declare a budget, named in `enforced_elsewhere` as `('test_command', <hook file>)`.
+2. **Prove it** through the path that enforces it: a check in `guards/checks/` for kit rules, or a fixture the linter or hook must refuse. Show one breach it catches and one near miss it accepts.
+3. **Run it on the repository.** Fix every existing breach in the same change, or declare each legitimate exception with its reason. If there are too many to fix now, use a ratchet: a committed baseline of today's breaches, keyed by what each one is (a path, an import pair), that only shrinks and that CI compares with the PR base. Never merge a rule the repository breaks.
+4. **Record it** in `guards/HISTORY.md` under Active: scope, the change and date (`#12, 2026-01-31`, or `local-<name>, 2026-01-31` before a PR exists), what it prevents, the incident that motivated it (or "preventive" and why), and how to comply.
+5. Run the full command.
 
 ## Never weaken a guard silently
 
-History entries are never deleted. To drop a rule, move its entry to Retired with the PR, the date and the reason, in its own reviewed change. Every declared exception carries a reason a reviewer can check.
+History entries are never deleted. To drop a rule, move its entry to Retired with the change, the date and the reason, in its own reviewed change. To loosen a rule's configuration, add a `Changed:` line to its entry saying why. Every declared exception carries a reason a reviewer can check.
 
 When you report your work, list any guard you added, extended or retired, and any slop you found but could not guard, with why.

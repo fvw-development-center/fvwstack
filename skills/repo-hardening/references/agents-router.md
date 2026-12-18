@@ -35,7 +35,7 @@ Read this file first, then only what your task needs from the table below.
 |---|---|
 | <Changing the core code> | <the design doc or skill naming each rule's owner> |
 | <Writing tests or a guard rule> | <the test conventions, and the guard skill> |
-| <Changing authority, permissions or recovery> | <the ownership review, and what to put in the PR> |
+| <Changing authority, permissions or recovery> | [decision-ownership-review](.agent/skills/decision-ownership-review/SKILL.md), if installed, and what to put in the PR |
 | <Making a decision a reviewer could make differently> | <the decision-record folder> |
 | <Installing, releasing or operating> | <the docs for people> |
 
@@ -47,7 +47,7 @@ Read this file first, then only what your task needs from the table below.
 
 ## Before you finish
 
-`python3 guards/run.py` runs the guards, their tests and the repository's tests; `--guards` runs only the guards while iterating. CI runs the same on every pull request.
+<The guard command and what it runs, e.g. "`python3 guards/run.py` runs the guards, their checks and the tests; `--guards` runs only the guards while iterating." Then the CI status: what CI runs, or that it is not set up yet.>
 ```
 
 ## Rules for the router itself

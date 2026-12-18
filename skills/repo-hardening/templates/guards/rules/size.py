@@ -6,7 +6,7 @@ Without a base, only freshness is checked, so a local run cannot prove monotonic
 """
 import json
 
-from .kit import Rule, at_base, owned_files, relative
+from .kit import Rule, at_base, owned_files, read, relative, text_at_base
 
 
 def lines(path):
@@ -34,8 +34,8 @@ def oversized(context):
             yield baseline_path, 1, 'missing: create it with the files over the limit today, or {} if none'
         return
     try:
-        baseline = load(baseline_path.read_text(), config.size_baseline)
-        raw = at_base(context, config.size_baseline) if context.base else None
+        baseline = load(read(baseline_path), config.size_baseline)
+        raw = text_at_base(context, config.size_baseline) if context.base else None
         before = load(raw, f'{config.size_baseline} at {context.base}') if raw is not None else None
     except ValueError as error:
         yield baseline_path, 1, str(error)

@@ -1,39 +1,50 @@
 import json
+import os
 import unittest
 
+from checks.support import Repository, breaches, lines, symlink
+from rules.kit import GuardError
 from rules.size import RULES
-from tests.support import Repository, breaches, lines
 
 RULE = RULES[0]
 
 
 class FileSizeTest(unittest.TestCase):
-    def repo(self, files, baseline=None):
-        repository = Repository(dict(files, **{'guards/size-baseline.json': json.dumps(baseline or {})}))
+    def repo(self, files, baseline=None, at='guards/size-baseline.json'):
+        repository = Repository(dict(files, **{at: json.dumps(baseline or {})}))
         self.addCleanup(repository.close)
         return repository
 
     def messages(self, repository, **kwargs):
-        return [message for _, _, message in breaches(RULE, repository.context(size_limit=10, **kwargs))]
+        kwargs.setdefault('size_limit', 10)
+        return [message for _, _, message in breaches(RULE, repository.context(**kwargs))]
+
+    def paths(self, repository, **kwargs):
+        return [path for path, _, _ in breaches(RULE, repository.context(size_limit=10, **kwargs))]
 
     def test_any_language_over_the_limit_is_refused_and_at_the_limit_is_accepted(self):
         repository = self.repo({'app/main.go': lines(11), 'web/view.tsx': lines(11), 'lib/ok.rs': lines(10),
                                 'notes.txt': lines(50)})
-        found = breaches(RULE, repository.context(size_limit=10))
-        self.assertEqual([path for path, _, _ in found], ['app/main.go', 'web/view.tsx'])
+        self.assertEqual(self.paths(repository), ['app/main.go', 'web/view.tsx'])
 
-    def test_ignored_excluded_and_symlinked_files_are_not_read(self):
+    def test_ignored_and_excluded_files_are_not_read(self):
         repository = self.repo({'.gitignore': 'out/\n', 'out/gen.py': lines(99), 'vendor/lib.js': lines(99),
                                 'build/real.py': lines(11)})
-        (repository.root / 'link.py').symlink_to('/etc/hostname')
-        found = breaches(RULE, repository.context(size_limit=10, exclude=('vendor/',)))
-        self.assertEqual([path for path, _, _ in found], ['build/real.py'])
+        self.assertEqual(self.paths(repository, exclude=('vendor/',)), ['build/real.py'])
+
+    def test_files_reached_through_symlinks_are_not_read(self):
+        outside = Repository({'example.ts': lines(99)})
+        self.addCleanup(outside.close)
+        repository = self.repo({'src/ok.ts': lines(3)})
+        symlink(repository.root / 'linked.ts', outside.root / 'example.ts', self)
+        symlink(repository.root / 'linked-dir', outside.root, self)
+        self.assertEqual(self.paths(repository), [])
 
     def test_the_baseline_holds_a_file_at_its_size_and_asks_to_lower_or_drop_entries(self):
-        repository = self.repo({'big.py': lines(12), 'was.py': lines(3)}, {'big.py': 12})
+        repository = self.repo({'src/big.py': lines(12), 'was.py': lines(3)}, {'src/big.py': 12})
         self.assertEqual(self.messages(repository), [])
-        repository.write({'guards/size-baseline.json': json.dumps({'big.py': 14, 'was.py': 20})})
-        self.assertEqual(self.messages(repository), [
+        repository.write({'guards/size-baseline.json': json.dumps({'src/big.py': 14, 'was.py': 20})})
+        self.assertEqual(sorted(self.messages(repository)), [
             'shrank to 12 lines: lower its entry in guards/size-baseline.json to 12',
             'was.py is no longer over 10 lines: remove its entry'])
 
@@ -47,6 +58,13 @@ class FileSizeTest(unittest.TestCase):
             'big.py rose from 12 to 13: the baseline only shrinks',
             'new.ts is new in the baseline: the baseline only shrinks; split the file '
             '(a renamed large file is split, not carried over)'])
+
+    def test_the_base_is_read_from_a_root_below_the_git_top_level(self):
+        repository = self.repo({'pkg/big.ts': lines(12)}, {'big.ts': 12}, at='pkg/guards/size-baseline.json')
+        base = repository.commit()
+        repository.write({'pkg/big.ts': lines(13), 'pkg/guards/size-baseline.json': json.dumps({'big.ts': 13})})
+        self.assertEqual(self.messages(repository, base=base, root=repository.root / 'pkg'),
+                         ['big.ts rose from 12 to 13: the baseline only shrinks'])
 
     def test_against_the_base_shrinking_is_accepted_and_deleting_the_baseline_is_not(self):
         repository = self.repo({'big.py': lines(12)}, {'big.py': 12})
@@ -63,6 +81,15 @@ class FileSizeTest(unittest.TestCase):
         base = repository.commit()
         repository.write({'guards/size-baseline.json': json.dumps({'big.py': 12})})
         self.assertEqual(self.messages(repository, base=base), [])
+
+    def test_an_unreadable_base_stops_the_guards_instead_of_counting_as_absent(self):
+        repository = self.repo({'big.py': lines(12)}, {'big.py': 12})
+        base = repository.commit()
+        blob = repository.git('rev-parse', f'{base}:guards/size-baseline.json').stdout.decode().strip()
+        os.remove(repository.root / '.git/objects' / blob[:2] / blob[2:])
+        repository.write({'new.ts': lines(20), 'guards/size-baseline.json': json.dumps({'big.py': 12, 'new.ts': 20})})
+        with self.assertRaises(GuardError):
+            self.messages(repository, base=base)
 
 
 if __name__ == '__main__':

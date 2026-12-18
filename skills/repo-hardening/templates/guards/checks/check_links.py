@@ -1,0 +1,98 @@
+import unittest
+
+from checks.support import Repository, breaches, symlink
+from rules.links import RULES, slug
+
+RULE = RULES[0]
+TARGETS = {
+    'docs/guide.md': ('# Guide\n\n## Set up the `CLI` *fast*\n\nText\n\nOther title\n-----------\n\n'
+                      '## Set up the `CLI` *fast*\n\n## A\n\n## A-1\n\n## A\n\n## The `__init__` module\n\n'
+                      '<a id="custom-anchor"></a>\n\nUse `<a id="not-an-anchor">` in code.\n'),
+    'docs/space name.md': '# Space\n',
+    'docs/p(a).md': '# Parens\n',
+    'src/main.go': 'package main\n',
+    '.gitignore': 'local.md\n',
+}
+
+
+class LinksTest(unittest.TestCase):
+    def repo(self, readme):
+        repository = Repository(dict(TARGETS, **{'README.md': readme}))
+        self.addCleanup(repository.close)
+        return repository
+
+    def found(self, readme, repository=None):
+        repository = repository or self.repo(readme)
+        return [(line, message) for _, line, message in breaches(RULE, repository.context())]
+
+    def test_valid_links_are_accepted(self):
+        readme = '\n'.join((
+            '[a](docs/guide.md) [b](docs/space%20name.md) [c](<docs/space name.md>) [d](docs/p(a).md)',
+            '[e](docs/guide.md?raw=1) [f](HTTPS://example.com/x) [g](mailto:x@y.z) [h](//cdn.example/x)',
+            '[i](docs/guide.md#set-up-the-cli-fast) [j](docs/guide.md#set-up-the-cli-fast-1) [k](docs/guide.md#other-title)',
+            '[l](docs/guide.md#custom-anchor) [m](src/main.go#L1) [n](/docs/guide.md "Title") ![o](docs/)',
+            '[p](#top) and `[q](missing.md)` and ``[r](`missing.md`)``',
+            '[s](docs/guide.md#a) [t](docs/guide.md#a-1) [u](docs/guide.md#a-2) [v](docs/guide.md#the-__init__-module)',
+            r'An escaped \[w](gone.md), a bare ](word) and a [x] [y][ref] reference use.',
+            '', '# Top', '', '[def]: docs/guide.md#guide',
+        ))
+        self.assertEqual(self.found(readme), [])
+
+    def test_code_and_comments_are_skipped(self):
+        readme = '\n'.join((
+            '````md', '```', '[x](missing-1.md)', '```', '````', '',
+            '    [y](missing-2.md)', '',
+            '~~~', '[z](missing-3.md)', '~~~', '',
+            '> ```', '> [q](missing-4.md)', '> ```', '',
+            'Inline `code that [spans](missing-5.md)', 'two lines` ends here.', '',
+            '<!-- [old](missing-6.md) --> and <!--', '[older](missing-7.md)', '-->',
+        ))
+        self.assertEqual(self.found(readme), [])
+
+    def test_broken_links_are_refused(self):
+        readme = '\n'.join((
+            '[a](gone.md "Title")',
+            '[b](docs/guide.md#no-such-section)',
+            '[c](#nowhere)',
+            '[d]: docs/missing.md',
+            '- item',
+            '',
+            '    - nested [e](also-gone.md)',
+            '````',
+            '```',
+            '````',
+            '[f](after-fence.md)',
+            '[g](../outside.md)',
+            '[h](docs/guide.md#not-an-anchor) [i](local.md)',
+        ))
+        repository = self.repo(readme)
+        repository.write({'local.md': '# Local only\n'})
+        self.assertEqual(self.found(readme, repository), [
+            (1, 'link to gone.md, which does not exist: fix or remove it'),
+            (2, 'link to section #no-such-section, which docs/guide.md does not have: fix the anchor'),
+            (3, 'link to section #nowhere, which this file does not have: fix the anchor'),
+            (4, 'link to docs/missing.md, which does not exist: fix or remove it'),
+            (7, 'link to also-gone.md, which does not exist: fix or remove it'),
+            (11, 'link to after-fence.md, which does not exist: fix or remove it'),
+            (12, 'link to ../outside.md leaves the repository: link to a URL instead'),
+            (13, 'link to local.md, which the repository does not hold (ignored, or outside it): fix or remove it'),
+            (13, 'link to section #not-an-anchor, which docs/guide.md does not have: fix the anchor'),
+        ])
+
+    def test_a_symlink_leading_outside_is_not_followed(self):
+        outside = Repository({'ext.md': '# Secret\n'})
+        self.addCleanup(outside.close)
+        repository = self.repo('[x](ext.md#secret)\n[y](inside.md#guide)\n')
+        symlink(repository.root / 'ext.md', outside.root / 'ext.md', self)
+        symlink(repository.root / 'inside.md', 'docs/guide.md', self)
+        self.assertEqual(self.found('', repository), [
+            (1, 'link to ext.md, which the repository does not hold (ignored, or outside it): fix or remove it')])
+
+    def test_slugs_follow_github(self):
+        self.assertEqual(slug('Set up the `CLI` *fast*'), 'set-up-the-cli-fast')
+        self.assertEqual(slug('The `__init__` module'), 'the-__init__-module')
+        self.assertEqual(slug('Use [the guide](x.md), _quickly_!'), 'use-the-guide-quickly')
+
+
+if __name__ == '__main__':
+    unittest.main()

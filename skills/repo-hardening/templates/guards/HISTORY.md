@@ -1,10 +1,12 @@
 # Guard history
 
-Every deterministic guard rule, why it exists, and how to comply. `guards/run.py` enforces them, and CI runs it on every pull request with `--base` set to the PR's base. The `guard-history` rule refuses a rule without a complete entry, an entry without a rule, and a deleted entry. Rules enforced by another tool (a linter, a test-runner hook) are recorded here too, and named in `enforced_elsewhere` in `guards/config.py`.
+Every deterministic guard rule, why it exists, and how to comply. `guards/run.py` enforces the registered rules; CI runs it on every pull request with `--base` set to the PR's base. Rules run by another tool (a test-runner hook, a separate CI job) are recorded here too, and named in `enforced_elsewhere` in `guards/config.py`.
 
-Entries are never deleted. A retired rule moves to **Retired** with a `Retired:` field giving the PR, the date and the reason.
+The `guard-history` rule refuses a rule without a complete entry, an entry without a rule, a scope that differs from the registered one, and, against the base, a deleted entry. Entries are never deleted: a retired rule moves to **Retired** with a `Retired:` field giving the change, the date and the reason. Loosening a rule's configuration (a higher limit, a new exclusion) adds a `Changed:` line to its entry; the `guard-config` rule refuses the loosening without one.
 
-The kit's own entries below ship with placeholders, and the runner refuses them until you fill them in: the PR that adopts the kit, the date, and what made each rule worth having in this repository. To leave out a rule, remove it from `guards/rules/__init__.py` and its entry here in the same change.
+A change is named by its PR (`#12`), merge request (`!12`), commit, tracker id (`OPS-12`), or `local-<name>` where there is no hosting or the PR does not exist yet.
+
+The kit's own entries below ship with placeholders, and the runner refuses them until you fill them in: the change that adopts the kit, the date, and what made each rule worth having in this repository. To leave out a rule, remove it from `guards/rules/__init__.py`, delete its module and its check in `guards/checks/`, and record it under Retired, in the same change. `guard-history` is always kept.
 
 ## Active
 
@@ -20,13 +22,20 @@ The kit's own entries below ship with placeholders, and the runner refuses them 
 - **Added:** #PR, YYYY-MM-DD
 - **Prevents:** documentation that sends agents to files or sections that moved or never existed.
 - **Incident:** <the broken link and who followed it>
-- **Comply:** fix the link or its anchor, or remove the link if the target is gone. Links to other sites use a full URL.
+- **Comply:** fix the link or its anchor, or remove the link if the target is gone. Links to other sites use a full URL; links never point at ignored or outside files.
 
 ### guard-history
 - **Scope:** repo
 - **Added:** #PR, YYYY-MM-DD
 - **Prevents:** rules nobody can explain, and history that silently loses entries.
 - **Incident:** <preventive: adopted with the kit so every rule carries its reason>
-- **Comply:** give each rule an entry with every field filled in; to drop a rule, move its entry to Retired with the PR, date and reason.
+- **Comply:** give each rule an entry with every field filled in and its registered scope; to drop a rule, move its entry to Retired with the change, date and reason.
+
+### guard-config
+- **Scope:** repo
+- **Added:** #PR, YYYY-MM-DD
+- **Prevents:** emptying a ratchet or a rule through its configuration instead of fixing the code.
+- **Incident:** <preventive: adopted with the kit so the ratchets cannot be loosened silently>
+- **Comply:** keep `guards/config.py` at least as strict as the base. When loosening is right, add `- **Changed:** <change>, <date>, <what and why>` to the affected rule's entry in the same change.
 
 ## Retired

@@ -1,6 +1,6 @@
 # Guard rules
 
-A guard turns a mistake agents repeat into something a program refuses, in one command that agents run before handing off and CI runs on every pull request. The kit in [templates/guards/](../templates/guards/) implements the runner, three repository rules (`file-size`, `relative-links-resolve`, `guard-history`), a wrapper for the repository's own tools, and tests for each.
+A guard turns a mistake agents repeat into something a program refuses, in one command that agents run before handing off and CI runs on every pull request. The kit in [templates/guards/](../templates/guards/) implements the runner, four repository rules (`file-size`, `relative-links-resolve`, `guard-history`, `guard-config`), a wrapper for the repository's own tools, and checks for each.
 
 ## Qualify the rule
 
@@ -20,18 +20,18 @@ A text search is rarely exact for code: it misses aliases and matches comments a
 |---|---|---|
 | One language's code: imports, calls, syntax, dependency direction | That language's linter or analyzer, which parses it correctly | ESLint `no-restricted-imports`/`no-restricted-syntax`, dependency-cruiser (JS/TS); Ruff, import-linter, a small `ast` check (Python); golangci-lint `depguard`, a `go/analysis` pass (Go); Clippy, `cargo-deny` (Rust); ArchUnit (JVM); Roslyn analyzers, NetArchTest (.NET) |
 | The repository: layout, file size, docs, configuration, generated files, the history itself | The kit's `guards/rules/`, in Python, reading files as bytes or text | allowed top-level folders; programs named by their current path; generated files match their generator; links resolve |
-| What tests do while they run | The target's test framework hooks: a per-test counter that fails the test, with an explicit way to declare a budget and its reason | no real external tools or network; a cap on subprocesses; no sleeping (pytest fixtures or `conftest.py`, Jest/Vitest setup files, Go `TestMain`, JUnit extensions) |
+| What tests do while they run | The target's test framework hooks: a per-test counter that fails the test, with an explicit way to declare a budget and its reason | no real external tools or network; a cap on subprocesses; no sleeping (pytest fixtures in `conftest.py`, Jest/Vitest `beforeEach`/`afterEach` in setup files, a Go helper that each test calls with its injected dependency and `t.Cleanup` (not `TestMain`, which wraps the whole package and cannot count per test under `t.Parallel()`), JUnit 5 extensions) |
 
 Every rule has a history entry wherever it runs. Bring linter rules into the one command in either of two ways:
 
-- **Wrap the tool** with `command_rule(id, scope, forbids, argv)` in `guards/rules/`. The runner runs it from the root and reports each `path:line: message` line it prints as a breach. A missing tool or a failing run with no parseable line is a breach, never a pass.
-- **Run it elsewhere** (an existing lint job, a test hook) and name the rule in `enforced_elsewhere` in `guards/config.py`, mapping its id to the file that configures it. The `guard-history` rule checks that the file exists and names the id, so give the linter rule, or a comment beside it, the same id.
+- **Wrap the tool** with `command_rule(id, scope, forbids, argv)` in `guards/rules/`. The runner resolves the program on PATH, runs it from the root and reports each `path:line[:column]: message` line it prints as a breach (absolute, relative and Windows drive paths). A missing tool, or a failing run with no parseable line, is a breach, never a pass. Prefer this: the guard command then really enforces the rule.
+- **Record where it runs** in `enforced_elsewhere` in `guards/config.py`: `rule id -> ('test_command', hook file)` for a test-runner hook the product tests load, or `('ci:<job name>', config file)` for a separate required CI job. The runner prints these as enforced elsewhere, and `guard-history` checks that the file exists and names the id as a whole word. That is a reference, not proof: prove the rule through its real path (below) and confirm the CI job is required.
 
 The kit's static rules run before any test. Runtime rules run inside the target's tests, so the runner reaches them through `test_command`.
 
 ## Prove each rule
 
-Show at least one breach the rule catches and one near miss it accepts. Test kit rules in `guards/tests/` against a throwaway Git repository (see `tests/support.py`); test linter rules with the linter's own test mechanism, or with a fixture file the wrapped rule must flag. The runner runs the kit's tests on every run, independently of `test_command`.
+Show at least one breach the rule catches and one near miss it accepts, through the path that enforces it. Check kit rules in `guards/checks/check_*.py` against a throwaway Git repository (see `checks/support.py`, which also isolates the checks from the caller's Git state and the adopter's configuration); prove linter and hook rules with a fixture the real tool or hook must refuse. The runner runs the kit's checks on every full run, independently of `test_command`.
 
 ## Fix the repository in the same change
 
@@ -47,6 +47,8 @@ When there are too many breaches to fix at once, use a **ratchet**:
 
 `file-size` in the kit implements this for file sizes. Copy its shape for other ratchets.
 
+A ratchet can also be emptied through configuration: a higher limit, a new exclusion, a dropped extension. With `--base`, the `guard-config` rule refuses any loosening of `guards/config.py` unless the affected rule's history entry gains a `- **Changed:** <change>, <date>, <why>` line in the same change. Ask the owner to protect `guards/` with CODEOWNERS or required review as well; a rule cannot fully guard its own code.
+
 ## The history file
 
 `guards/HISTORY.md` has one `## Active` section followed by one `## Retired` section. Each rule has one entry:
@@ -54,13 +56,13 @@ When there are too many breaches to fix at once, use a **ratchet**:
 ```markdown
 ### rule-id
 - **Scope:** code | tests | docs | repo | runtime
-- **Added:** #12, 2026-01-31
+- **Added:** #12, 2026-01-31   (or !12, a commit, OPS-12, local-<name>)
 - **Prevents:** the pattern the rule makes impossible.
 - **Incident:** what happened that made the rule worth having (or "preventive", and why).
 - **Comply:** what to do instead, and how to declare an exception if one is allowed.
 ```
 
-A retired entry moves to Retired and adds `- **Retired:** #34, 2026-03-01, the reason.` The `guard-history` rule refuses: missing or placeholder fields, an unknown scope, an id in both sections or twice, an Active entry without a rule (registered or in `enforced_elsewhere`), a rule without an Active entry, and, with `--base`, any entry present at the base and missing now. Read the history before adding a rule, so you extend an existing one instead of duplicating it.
+A retired entry moves to Retired and adds `- **Retired:** #34, 2026-03-01, the reason.` A loosened configuration adds `- **Changed:** ...` lines. Name the change by whatever the repository has: a PR, a merge request, a commit, a tracker id, or `local-<name>` before a PR exists or without hosting (`change_ref` in `guards/config.py` sets the accepted forms). The `guard-history` rule refuses: missing or placeholder fields, an unknown scope or one that differs from the registered rule, an id in both sections or twice, an Active entry nothing enforces, a rule without an Active entry, and, with `--base`, any entry present at the base and missing now. Fenced examples in the history are not entries. Read the history before adding a rule, so you extend an existing one instead of duplicating it.
 
 ## Never weaken a guard silently
 

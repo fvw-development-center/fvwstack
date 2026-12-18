@@ -1,35 +1,49 @@
-# GitHub Actions: run the guards and the tests on every pull request and push to the default branch.
-# Copy to .github/workflows/guards.yml. Add the repository's own toolchain setup (Node, Go, JDK...)
-# before the run step, since the runner also runs test_command and any wrapped linters.
+# GitHub Actions: run the guards and the tests on every pull request and on pushes to the default branch.
+# Copy to .github/workflows/guards.yml, then:
+# - add the repository's own toolchain setup (Node, Go, JDK...) where marked, since the runner also runs
+#   test_command and any wrapped linters, and test the repository's own minimum runtime there;
+# - make this job a required check in branch protection, then open a PR that breaks a guard and confirm
+#   the merge is blocked before reporting the gate as enforced.
 # Actions are pinned to full commit SHAs; update them deliberately.
 name: Guards
 
 on:
   pull_request:
   push:
-    branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: guards-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   guards:
+    # Pushes run only on the default branch, whatever it is called; pull requests always run.
+    if: github.event_name == 'pull_request' || github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.x']  # the kit's minimum, and the latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          fetch-depth: 0  # the ratchets compare with the PR base
+          fetch-depth: 0  # the ratchets and the history compare with the base
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
-          python-version: '3.x'  # the kit needs 3.9 or later
+          python-version: ${{ matrix.python }}
       # - set up the repository's own toolchain here
       - name: Guards and tests
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ]; then
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             python3 guards/run.py --base "$BASE"
           else
+            # First push, or a force push whose previous head is gone: nothing to compare with.
+            echo "::warning::no base revision to compare with; ratchets checked for freshness only"
             python3 guards/run.py
           fi
