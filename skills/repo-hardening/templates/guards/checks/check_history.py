@@ -81,7 +81,8 @@ class HistoryTest(unittest.TestCase):
                     self.assertEqual(len(self.found(history([bad]), change_ref=pattern)), 1)
 
     def test_dates_must_exist_and_reasons_must_say_something(self):
-        for changed in ('#7, 2026-02-31, generated code.', '#7, 2026-12-01,,', '#7, 2026-12-01, ;:'):
+        for changed in ('#7, 2026-02-31, generated code.', '#7, 2026-12-01,,', '#7, 2026-12-01, ;:', '#7, 2026-12-01raised.',
+                        '#7, 2026-12-18T11:30:00Z', '#7, 2026-12-18', '#7, 2026-12-18, 11:30'):
             with self.subTest(changed=changed):
                 self.assertEqual(len(self.found(history([entry('a', Changed=changed)]))), 1)
         self.assertEqual(len(self.found(history([entry('a', Added='#3, 2026-13-02')]))), 1)
@@ -95,6 +96,12 @@ class HistoryTest(unittest.TestCase):
             with self.subTest(changed=changed):
                 self.assertEqual(len(self.found(history([entry('a', Added='local-x, 2026-01-02', Changed=changed)]),
                                                 change_ref=custom)), 1)
+
+    def test_a_repeated_changed_line_is_refused(self):
+        line = '#7, 2026-02-01, generated code moved.'
+        twice = entry('a', Changed=line).replace('\n\n', f'\n- **Changed:** {line}\n\n')
+        self.assertEqual(self.found(history([twice])),
+                         ['a: each Changed line records a different change; remove the repeated one'])
 
     def test_a_retired_entry_needs_its_reason(self):
         text = history([entry('a')], [entry('old', retired='#9, 2026-02-03')])

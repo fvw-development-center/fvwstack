@@ -14,8 +14,9 @@ Skipped: fenced code (any length of ` or ~, also inside block quotes), indented 
 spans (also across lines of one paragraph or list item), HTML comments, URLs with a scheme, HTML links,
 reference-style uses ([text][ref]; their definitions are checked), links split across lines, and
 anchors into non-Markdown files (#L10). A comment opened at the start of a line and never closed is
-reported. Not modelled: list-item fences indented four or more spaces, anchors produced by HTML
-headings, and raw HTML blocks.
+reported. List items are measured from their content column, so fences, comments and indented code
+inside them are found. Not modelled: anchors produced by HTML headings, raw HTML blocks other than
+comments, and lists nested inside block quotes beyond their quote markers.
 """
 import os
 import re
@@ -78,6 +79,24 @@ def _mask_inline(text):
     return ''.join(out)
 
 
+def list_item(expanded):
+    """The column where a list item's content starts, or None when the line is not a list item.
+
+    One to four spaces after the marker are padding; an empty item or five or more spaces (indented
+    code as the first content) put the content one column after the marker.
+    """
+    marker = re.match(r' {0,3}(?:[-*+]|\d{1,9}[.)])', expanded)
+    if not marker:
+        return None
+    rest = expanded[marker.end():]
+    if not rest.strip():
+        return marker.end() + 1
+    padding = len(rest) - len(rest.lstrip(' '))
+    if padding == 0:
+        return None
+    return marker.end() + (1 if padding > 4 else padding)
+
+
 def prose(text, unclosed=None):
     """(line number, line) outside code blocks and HTML comments, with code spans blanked.
 
@@ -98,54 +117,63 @@ def prose(text, unclosed=None):
                 yield number, line
         paragraph.clear()
 
-    fence, comment_from, depth = None, None, 0
+    fence, fence_indent, comment_from, comment_depth, depth = None, 0, None, 0, 0
     previous_blank, in_indented, in_list, item_indent = True, False, False, 0
     for number, raw in enumerate(text.split('\n'), 1):
         quote = QUOTE.match(raw)
         quote_depth = quote[0].count('>') if quote else 0
         line = raw[quote.end():] if quote else raw
+        expanded = line.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip(' '))
         if fence:
-            closing = FENCE.match(line)
+            closing = FENCE.match(expanded[min(indent, fence_indent):])
             if closing and closing[1][0] == fence[0] and len(closing[1]) >= len(fence) and not closing[2].strip():
                 fence = None
             continue
         if comment_from:
-            if '-->' in line:
-                comment_from, previous_blank = None, False
-            continue
+            if quote_depth >= comment_depth:  # a comment block inside a quote ends with the quote
+                if '-->' in line:
+                    comment_from, previous_blank = None, False
+                continue
+            comment_from = None
         blank = not line.strip()
-        if blank or quote_depth != depth or BLOCK_START.match(line):
-            yield from flush()
-        depth = quote_depth
-        expanded = line.expandtabs(4)
-        indent = len(expanded) - len(expanded.lstrip(' '))
+        within = item_indent if in_list and indent >= item_indent else 0  # nested items count from their parent
+        item = list_item(expanded[within:])
+        item = None if item is None else item + within
         # Indented code: four columns past the enclosing list item's content, or the margin.
         in_indented = (not blank and indent >= (item_indent + 4 if in_list else 4)
                        and (in_indented or previous_blank))
+        if item and not in_indented:
+            in_list, item_indent = True, item
+            content = expanded[item:]
+        elif in_list and (blank or indent >= item_indent):
+            content = expanded[item_indent:]
+        else:
+            if not blank and (previous_blank or BLOCK_START.match(line)):  # an unindented line after a
+                in_list, item_indent = False, 0                            # paragraph line continues it
+            content = expanded
+        if blank or quote_depth != depth or BLOCK_START.match(line) or HEADING_LINE.match(content):
+            yield from flush()
+        depth = quote_depth
         if not in_indented:
-            opening = FENCE.match(line)
+            opening = FENCE.match(content)
             if opening and not (opening[1][0] == '`' and '`' in opening[2]):
                 yield from flush()
-                fence = opening[1]
+                fence, fence_indent = opening[1], len(expanded) - len(content)
                 previous_blank = False
                 continue
-            if COMMENT_BLOCK.match(line):
+            if COMMENT_BLOCK.match(content):
                 yield from flush()
-                if '-->' not in line[line.index('<!--') + 4:]:
-                    comment_from = number
+                if '-->' not in content[content.index('<!--') + 2:]:  # <!--> and <!---> close at once
+                    comment_from, comment_depth = number, quote_depth
                 previous_blank = False
                 continue
-        item = LIST_ITEM.match(expanded)
-        if item and not in_indented:
-            in_list, item_indent = True, len(item[0])
-        elif not blank and indent < (item_indent if in_list else 4):
-            in_list, item_indent = False, 0
         previous_blank = blank
         if in_indented:
             continue
         if not blank:
             paragraph.append((number, line))
-        if HEADING_LINE.match(line):
+        if HEADING_LINE.match(content):
             yield from flush()
     yield from flush()
     if comment_from and unclosed is not None:

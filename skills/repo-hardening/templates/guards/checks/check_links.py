@@ -66,6 +66,25 @@ class LinksTest(unittest.TestCase):
         closed = '\n'.join(('<!-- draft', '', '[hidden](missing-9.md)', '-->', '[gone](missing-9.md)'))
         self.assertEqual(self.found(closed), [(5, missing)])
 
+    def test_empty_comments_and_quoted_comment_blocks_close(self):
+        missing = 'link to missing-12.md, which does not exist: fix or remove it'
+        self.assertEqual(self.found('<!-->\n\n[gone](missing-12.md)'), [(3, missing)])
+        self.assertEqual(self.found('<!--->\n\n[gone](missing-12.md)'), [(3, missing)])
+        self.assertEqual(self.found('> <!-- quoted\n> [hidden](gone.md)\n\n[gone](missing-12.md)'), [(4, missing)])
+
+    def test_list_items_are_measured_from_their_content(self):
+        missing = 'link to {}, which does not exist: fix or remove it'
+        cases = {
+            '-   item\n\n      [gone](m-a.md)\n\n        [code](gone.md)': [(3, missing.format('m-a.md'))],
+            '10.  item\n\n      [gone](m-b.md)\n\n          [code](gone.md)': [(3, missing.format('m-b.md'))],
+            '- <!-- draft\n\n  [hidden](gone.md)\n  -->\n\n[gone](m-c.md)': [(6, missing.format('m-c.md'))],
+            '1. item\n\n   ```\n   [code](gone.md)\n   ```\n\n   [gone](m-d.md)': [(7, missing.format('m-d.md'))],
+            '- item\nlazy [gone](m-e.md)\n\n    [gone](m-f.md)': [(2, missing.format('m-e.md')), (4, missing.format('m-f.md'))],
+        }
+        for readme, expected in cases.items():
+            with self.subTest(readme=readme):
+                self.assertEqual(self.found(readme), expected)
+
     def test_backticks_in_comment_blocks_pair_with_nothing(self):
         missing = 'link to {}, which does not exist: fix or remove it'
         after = '\n'.join(('<!-- A single ` is a backtick. -->', '[missing](gone.md) and `code`.', '',

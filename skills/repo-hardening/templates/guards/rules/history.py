@@ -21,7 +21,7 @@ CHANGED = re.compile(r'^- \*\*Changed:\*\*[ \t]*(.*)$', re.MULTILINE)
 
 
 # Every record reads "<change>, <date>[, <reason>]". The grammar is fixed; change_ref is applied to the change alone.
-RECORD = re.compile(r'(.+?), (\d{4}-\d{2}-\d{2})(?![\d])(?:[,;:]?[ \t]*)(.*)')
+RECORD = re.compile(r'(.+?), (\d{4}-\d{2}-\d{2})(?:(?:[,;:][ \t]*|[ \t]+)(.*))?')
 
 
 def parts(value, change_ref):
@@ -33,13 +33,13 @@ def parts(value, change_ref):
         date.fromisoformat(found[2])
     except ValueError:
         return None
-    return found[1], found[2], ' '.join(found[3].split())
+    return found[1], found[2], ' '.join((found[3] or '').split())
 
 
 def record(value, change_ref):
-    """parts() with a real reason: some letters or digits, and no template marker."""
+    """parts() with a real reason: separated from the date, with words in it, and no template marker."""
     found = parts(value, change_ref)
-    if not found or not re.search(r'[^\W_]', found[2]) or PLACEHOLDER.search(found[2]):
+    if not found or not re.search(r'[^\W\d_]', found[2]) or PLACEHOLDER.search(found[2]):
         return None
     return found
 
@@ -102,8 +102,13 @@ def complete(fields, body, retired, change_ref):
             yield f'{name} starts with the change and the date, e.g. "#12, 2026-01-31" or "local-adopt-guards, 2026-01-31"'
     if 'Retired' in filled and parts(filled['Retired'], change_ref) and not record(filled['Retired'], change_ref):
         yield 'Retired gives the reason after the change and date'
+    seen = set()
     for value in CHANGED.findall(body):
-        if not record(value, change_ref):
+        found = record(value, change_ref)
+        if found and found in seen:
+            yield 'each Changed line records a different change; remove the repeated one'
+        seen.add(found)
+        if not found:
             yield 'each Changed line gives the change, the date and the reason, e.g. "#12, 2026-01-31, generated code moved"'
 
 

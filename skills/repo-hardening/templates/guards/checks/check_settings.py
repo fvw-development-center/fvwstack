@@ -54,6 +54,31 @@ class GuardConfigTest(unittest.TestCase):
                         .replace('\n\n', '\n- **Changed:** #8, 2026-12-02, limit raised for parsers.\n\n')])
         self.assertEqual(self.found(dict(size_limit=5000), both, history_before=before), [])
 
+    def test_duplicated_or_migrated_old_records_are_not_new(self):
+        old = '#7, 2026-12-01, excluded generated fixtures.'
+        before = history([entry('file-size', Changed=old)])
+
+        def with_lines(*values):
+            text = entry('file-size', Changed=values[0])
+            for value in values[1:]:
+                text = text.replace('\n\n', f'\n- **Changed:** {value}\n\n')
+            return history([text])
+
+        reworded = '#7, 2026-12-01, excluded generated test fixtures.'
+        self.assertEqual(len(self.found(dict(size_limit=5000), with_lines(reworded, reworded), history_before=before)), 1)
+        self.assertEqual(len(self.found(dict(size_limit=5000), with_lines(old, reworded), history_before=before)), 1)
+        migrated = '#70, 2026-12-01, excluded generated fixtures.'
+        self.assertEqual(len(self.found(dict(size_limit=5000), with_lines(migrated), history_before=before)), 1)
+        self.assertEqual(self.found(dict(size_limit=5000), with_lines(migrated, '#71, 2026-12-18, parsers are generated.'),
+                                    history_before=before), [])
+
+    def test_each_revision_is_read_with_its_own_change_ref(self):
+        before = history([entry('file-size', Added='local-old, 2026-01-02', Changed='local-old, 2026-12-01, fixtures.')])
+        base = dict(BASE, change_ref='local-[a-z]+|#[0-9]+')
+        now = history([entry('file-size', Added='#3, 2026-01-02', Changed='#5, 2026-12-01, fixtures.')])
+        found = self.found(dict(size_limit=5000, change_ref='#[0-9]+'), now, history_before=before, base=base)
+        self.assertIn('size_limit rose from 500 to 5000' + NEEDS.format('file-size'), found)
+
     def test_test_command_and_enforcement_location_changes_need_records(self):
         self.assertEqual(self.found(dict(test_command=('true',)), history([entry('file-size')])),
                          ['test_command changed (runtime rules and the product tests run through it)'

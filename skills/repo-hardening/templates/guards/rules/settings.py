@@ -45,8 +45,13 @@ def records(text, rule_id, change_ref):
 
 
 def recorded(before, now):
-    """A new record: one more valid record than the base, and one the base did not have (rewording is not new)."""
-    return len(now) > len(before) and bool(set(now) - set(before))
+    """Whether `now` holds a new decision: a record whose change and whose (date, reason) are both new.
+
+    Rewording, reformatting, duplicating or renaming the reference of an old record is not a new decision.
+    """
+    changes = {change for change, _, _ in before}
+    reasons = {(day, reason) for _, day, reason in before}
+    return any(change not in changes and (day, reason) not in reasons for change, day, reason in set(now))
 
 
 def checked(context):
@@ -63,9 +68,10 @@ def checked(context):
     history_now = context.root / context.config.history
     now_text = read(history_now) if history_now.is_file() else None
     base_text = text_at_base(context, base_path(context, 'history'))
-    change_ref = context.config.change_ref
     for rule_id, what in loosened(before[0], context.config):
-        if not recorded(records(base_text, rule_id, change_ref), records(now_text, rule_id, change_ref)):
+        # Each revision's records are read with that revision's own change_ref.
+        if not recorded(records(base_text, rule_id, before[0].change_ref),
+                        records(now_text, rule_id, context.config.change_ref)):
             yield where, 1, (f'{what}: loosening a guard needs a new "- **Changed:** <change>, <date>, <why>" line '
                              f'in the {rule_id} history entry')
 
