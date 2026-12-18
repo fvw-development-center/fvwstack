@@ -34,14 +34,19 @@ def loosened(before, now):
 
 
 def records(text, rule_id, change_ref):
-    """The valid Changed lines in one rule's entry, as a set."""
+    """The parsed valid Changed records in one rule's entry: (change, date, reason with spaces collapsed)."""
     parsed = parse(text) if text is not None else None
     if parsed is None:
-        return set()
+        return []
     for section in parsed[0].values():
         if rule_id in section:
-            return set(valid_changes(section[rule_id][2], change_ref))
-    return set()
+            return valid_changes(section[rule_id][2], change_ref)
+    return []
+
+
+def recorded(before, now):
+    """A new record: one more valid record than the base, and one the base did not have (rewording is not new)."""
+    return len(now) > len(before) and bool(set(now) - set(before))
 
 
 def checked(context):
@@ -60,7 +65,7 @@ def checked(context):
     base_text = text_at_base(context, base_path(context, 'history'))
     change_ref = context.config.change_ref
     for rule_id, what in loosened(before[0], context.config):
-        if not records(now_text, rule_id, change_ref) - records(base_text, rule_id, change_ref):
+        if not recorded(records(base_text, rule_id, change_ref), records(now_text, rule_id, change_ref)):
             yield where, 1, (f'{what}: loosening a guard needs a new "- **Changed:** <change>, <date>, <why>" line '
                              f'in the {rule_id} history entry')
 

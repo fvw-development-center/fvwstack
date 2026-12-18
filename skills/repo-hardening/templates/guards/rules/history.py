@@ -4,6 +4,7 @@ Active entries match the registered rules (with their scope) plus the rules enfo
 (config.enforced_elsewhere); each field is filled in; a Retired entry names the change that retired
 it and why. With a base revision, every entry at the base is still present, Active or Retired.
 """
+from datetime import date
 import re
 
 from .kit import Rule, base_path, read, text_at_base
@@ -19,22 +20,33 @@ PLACEHOLDER = re.compile(r'^<[^>]*>\.?$|#PR\b|YYYY-MM-DD|\bTODO\b|\bTBD\b')
 CHANGED = re.compile(r'^- \*\*Changed:\*\*[ \t]*(.*)$', re.MULTILINE)
 
 
-def record(value, change_ref):
-    """(change, date, reason) from "<change>, <date>, <reason>", or None when a part is missing or a placeholder.
+# Every record reads "<change>, <date>[, <reason>]". The grammar is fixed; change_ref is applied to the change alone.
+RECORD = re.compile(r'(.+?), (\d{4}-\d{2}-\d{2})(?![\d])(?:[,;:]?[ \t]*)(.*)')
 
-    The configured change_ref must match the whole change; the reason must be real text, not a template marker.
-    """
-    found = re.match(rf'((?:{change_ref})), (\d{{4}}-\d{{2}}-\d{{2}})(?:[,;:][ \t]*|[ \t]+)(.*)$', value.strip())
-    if not found:
+
+def parts(value, change_ref):
+    """(change, date, reason) when the change matches change_ref whole and the date exists, else None."""
+    found = RECORD.fullmatch(value.strip())
+    if not found or PLACEHOLDER.search(found[1]) or not re.fullmatch(change_ref, found[1]):
         return None
-    reason = found[3].strip()
-    if not reason or PLACEHOLDER.search(reason) or PLACEHOLDER.search(found[1]):
+    try:
+        date.fromisoformat(found[2])
+    except ValueError:
         return None
-    return found[1], found[2], reason
+    return found[1], found[2], ' '.join(found[3].split())
+
+
+def record(value, change_ref):
+    """parts() with a real reason: some letters or digits, and no template marker."""
+    found = parts(value, change_ref)
+    if not found or not re.search(r'[^\W_]', found[2]) or PLACEHOLDER.search(found[2]):
+        return None
+    return found
 
 
 def valid_changes(body, change_ref):
-    return [value for value in CHANGED.findall(body) if record(value, change_ref)]
+    """The parsed (change, date, reason) of each valid Changed line, in order."""
+    return [found for found in (record(value, change_ref) for value in CHANGED.findall(body)) if found]
 
 
 def without_fences(text):
@@ -76,7 +88,6 @@ def parse(text):
 
 
 def complete(fields, body, retired, change_ref):
-    ref_and_date = re.compile(rf'(?:{change_ref}), \d{{4}}-\d{{2}}-\d{{2}}(?![\d])')
     filled = {}
     for name in FIELDS + (('Retired',) if retired else ()):
         value = fields.get(name, '').strip()
@@ -87,13 +98,12 @@ def complete(fields, body, retired, change_ref):
     if 'Scope' in filled and filled['Scope'] not in SCOPES:
         yield f"Scope is one of {', '.join(SCOPES)}"
     for name in ('Added', 'Retired'):
-        if name in filled and not ref_and_date.match(filled[name]):
+        if name in filled and not parts(filled[name], change_ref):
             yield f'{name} starts with the change and the date, e.g. "#12, 2026-01-31" or "local-adopt-guards, 2026-01-31"'
-    if 'Retired' in filled and ref_and_date.match(filled['Retired']) and not record(filled['Retired'], change_ref):
+    if 'Retired' in filled and parts(filled['Retired'], change_ref) and not record(filled['Retired'], change_ref):
         yield 'Retired gives the reason after the change and date'
-    valid = valid_changes(body, change_ref)
     for value in CHANGED.findall(body):
-        if value not in valid:
+        if not record(value, change_ref):
             yield 'each Changed line gives the change, the date and the reason, e.g. "#12, 2026-01-31, generated code moved"'
 
 

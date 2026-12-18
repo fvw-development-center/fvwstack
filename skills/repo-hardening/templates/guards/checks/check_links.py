@@ -47,12 +47,35 @@ class LinksTest(unittest.TestCase):
             '~~~', '[z](missing-3.md)', '~~~', '',
             '> ```', '> [q](missing-4.md)', '> ```', '',
             'Inline `code that [spans](missing-5.md)', 'two lines` ends here.', '',
-            '<!-- [old](missing-6.md) --> and <!--', '[older](missing-7.md)', '-->',
+            '<!-- [old](missing-6.md) -->', '<!--', '[older](missing-7.md)', '-->', '',
+            'Text <!-- [inline](missing-11.md)', 'still a comment --> ends.',
         ))
         self.assertEqual(self.found(readme), [])
 
+    def test_a_stray_opener_hides_nothing_and_an_unclosed_comment_is_reported(self):
+        missing = 'link to missing-9.md, which does not exist: fix or remove it'
+        prose_opener = '\n'.join(('Type <!-- to start a comment in HTML.', '', '[gone](missing-9.md)'))
+        self.assertEqual(self.found(prose_opener), [(3, missing)])
+        in_list_code = '\n'.join(('- item', '', '      <!-- indented code in a list item', '', '[gone](missing-9.md)'))
+        self.assertEqual(self.found(in_list_code), [(5, missing)])
+        list_text = '\n'.join(('- item', '', '    continued [gone](missing-9.md)'))
+        self.assertEqual(self.found(list_text), [(3, missing)])
+        unclosed = '\n'.join(('Intro.', '', '<!-- draft', '', '[hidden](missing-9.md)'))
+        self.assertEqual(self.found(unclosed),
+                         [(3, 'HTML comment never closed: nothing after it is checked; close it with -->')])
+        closed = '\n'.join(('<!-- draft', '', '[hidden](missing-9.md)', '-->', '[gone](missing-9.md)'))
+        self.assertEqual(self.found(closed), [(5, missing)])
+
+    def test_backticks_in_comment_blocks_pair_with_nothing(self):
+        missing = 'link to {}, which does not exist: fix or remove it'
+        after = '\n'.join(('<!-- A single ` is a backtick. -->', '[missing](gone.md) and `code`.', '',
+                            '[another](also-gone.md)'))
+        self.assertEqual(self.found(after), [(2, missing.format('gone.md')), (4, missing.format('also-gone.md'))])
+        inside = '\n'.join(('A stray ` in prose.', '<!-- a ` and', '[hidden](gone.md)', '-->', '[shown](also-gone.md)'))
+        self.assertEqual(self.found(inside), [(5, missing.format('also-gone.md'))])
+
     def test_a_comment_opener_in_code_hides_nothing(self):
-        readme = '\n'.join(('Opener `<!--`.', '', 'A span `foo', '<!-- bar` ends.', '', '    <!-- indented code', '',
+        readme = '\n'.join(('Opener `<!--`.', '', 'A span `foo', 'text <!-- bar` ends.', '', '    <!-- indented code', '',
                              '# A `stray heading', 'Then [gone](missing-8.md) and `a span`.', '', '## Later'))
         self.assertEqual(self.found(readme), [(9, 'link to missing-8.md, which does not exist: fix or remove it')])
         self.assertEqual(self.found('[ok](#later)\n\n' + readme),  # the heading after them still counts

@@ -13,8 +13,9 @@ including excluded vendored paths) and stay inside it after resolving symlinks.
 Skipped: fenced code (any length of ` or ~, also inside block quotes), indented code blocks, code
 spans (also across lines of one paragraph or list item), HTML comments, URLs with a scheme, HTML links,
 reference-style uses ([text][ref]; their definitions are checked), links split across lines, and
-anchors into non-Markdown files (#L10). Not modelled: list-item fences indented four or more spaces,
-anchors produced by HTML headings, and raw HTML blocks.
+anchors into non-Markdown files (#L10). A comment opened at the start of a line and never closed is
+reported. Not modelled: list-item fences indented four or more spaces, anchors produced by HTML
+headings, and raw HTML blocks.
 """
 import os
 import re
@@ -43,48 +44,62 @@ HEADING_LINE = re.compile(r'^ {0,3}#{1,6}(?:\s|$)')
 BLOCK_START = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s|^ {0,3}#{1,6}(?:\s|$)|^\s*\|')
 
 
-def _without_comments(text, comment):
-    """(text with HTML comments blanked, whether a comment is still open at its end)."""
-    kept, rest = '', text
-    while rest:
-        if comment:
-            end = rest.find('-->')
-            if end < 0:
-                kept, rest = kept + re.sub(r'[^\n]', ' ', rest), ''
+COMMENT_BLOCK = re.compile(r'^ {0,3}<!--')
+BACKTICKS = re.compile(r'`+')
+
+
+def _mask_inline(text):
+    """The block with code spans and HTML comments blanked, newlines kept.
+
+    Left to right, as CommonMark reads inline content: whichever starts first wins, a backtick run
+    closes only on a run of the same length, and an opener without a closer is literal text.
+    """
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == '\\':
+            out.append(text[i:i + 2])
+            i += 2
+        elif text[i] == '`':
+            run = BACKTICKS.match(text, i)[0]
+            closer = re.compile(rf'(?<!`){run}(?!`)').search(text, i + len(run))
+            if closer:
+                out.append(re.sub(r'[^\n]', ' ', text[i:closer.end()]))
+                i = closer.end()
             else:
-                kept += re.sub(r'[^\n]', ' ', rest[:end + 3])
-                rest, comment = rest[end + 3:], False
+                out.append(run)
+                i += len(run)
+        elif text.startswith('<!--', i) and text.find('-->', i + 4) >= 0:
+            stop = text.find('-->', i + 4) + 3
+            out.append(re.sub(r'[^\n]', ' ', text[i:stop]))
+            i = stop
         else:
-            start = rest.find('<!--')
-            if start < 0:
-                kept, rest = kept + rest, ''
-            else:
-                kept += rest[:start] + '    '
-                rest, comment = rest[start + 4:], True
-    return kept, comment
+            out.append(text[i])
+            i += 1
+    return ''.join(out)
 
 
-def prose(text):
+def prose(text, unclosed=None):
     """(line number, line) outside code blocks and HTML comments, with code spans blanked.
 
-    Lines are grouped into inline blocks: a paragraph ends at a blank line, a list item, a table row,
-    a change of quote depth or a code block, and a heading is a block of its own. Code spans are
-    blanked over the whole block first, so a <!-- inside inline code (even across lines) is text;
-    comments are then removed, and may run on across blocks. Inside an open comment, fences and
-    indented lines are comment text, not code.
+    A line starting with <!-- opens an HTML comment block that ends on the line holding -->, as in
+    CommonMark; the whole block is skipped and its backticks pair with nothing. Other lines are
+    grouped into inline blocks: a paragraph ends at a blank line, a list item, a table row, a change
+    of quote depth, a code block or a comment block, and a heading is a block of its own. Within a
+    block, code spans and inline comments are masked left to right (see _mask_inline). A comment
+    block still open at the end hides the rest of the text: its first line number is appended to
+    `unclosed`, so the caller can report it.
     """
-    paragraph, state = [], {'comment': False}
+    paragraph = []
 
     def flush():
-        joined = CODE_SPAN.sub(_blank, '\n'.join(line for _, line in paragraph))
-        joined, state['comment'] = _without_comments(joined, state['comment'])
+        joined = _mask_inline('\n'.join(line for _, line in paragraph))
         for (number, _), line in zip(paragraph, joined.split('\n')):
             if line.strip():
                 yield number, line
         paragraph.clear()
 
-    fence, depth = None, 0
-    previous_blank, in_indented, in_list = True, False, False
+    fence, comment_from, depth = None, None, 0
+    previous_blank, in_indented, in_list, item_indent = True, False, False, 0
     for number, raw in enumerate(text.split('\n'), 1):
         quote = QUOTE.match(raw)
         quote_depth = quote[0].count('>') if quote else 0
@@ -94,24 +109,37 @@ def prose(text):
             if closing and closing[1][0] == fence[0] and len(closing[1]) >= len(fence) and not closing[2].strip():
                 fence = None
             continue
+        if comment_from:
+            if '-->' in line:
+                comment_from, previous_blank = None, False
+            continue
         blank = not line.strip()
         if blank or quote_depth != depth or BLOCK_START.match(line):
             yield from flush()
         depth = quote_depth
-        opening = FENCE.match(line)
-        if opening and not (opening[1][0] == '`' and '`' in opening[2]):
-            yield from flush()
-            if not state['comment']:
+        expanded = line.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip(' '))
+        # Indented code: four columns past the enclosing list item's content, or the margin.
+        in_indented = (not blank and indent >= (item_indent + 4 if in_list else 4)
+                       and (in_indented or previous_blank))
+        if not in_indented:
+            opening = FENCE.match(line)
+            if opening and not (opening[1][0] == '`' and '`' in opening[2]):
+                yield from flush()
                 fence = opening[1]
-                previous_blank = in_indented = False
+                previous_blank = False
                 continue
-        indented = line.startswith(('    ', '\t'))
-        in_indented = (indented and not blank and not state['comment']
-                       and (in_indented or (previous_blank and not in_list)))
-        if LIST_ITEM.match(line):
-            in_list = True
-        elif not blank and not indented:
-            in_list = False
+            if COMMENT_BLOCK.match(line):
+                yield from flush()
+                if '-->' not in line[line.index('<!--') + 4:]:
+                    comment_from = number
+                previous_blank = False
+                continue
+        item = LIST_ITEM.match(expanded)
+        if item and not in_indented:
+            in_list, item_indent = True, len(item[0])
+        elif not blank and indent < (item_indent if in_list else 4):
+            in_list, item_indent = False, 0
         previous_blank = blank
         if in_indented:
             continue
@@ -120,6 +148,8 @@ def prose(text):
         if HEADING_LINE.match(line):
             yield from flush()
     yield from flush()
+    if comment_from and unclosed is not None:
+        unclosed.append(comment_from)
 
 
 def destinations(line):
@@ -250,13 +280,16 @@ def resolve(context, targets, source, target):
 def broken_links(context):
     targets = Targets(context)
     for path in owned_files(context, MARKDOWN):
-        for number, line in prose(read(path)):
+        unclosed = []
+        for number, line in prose(read(path), unclosed):
             definition = DEFINITION.match(line)
             found = [definition[1].strip('<>')] if definition else list(destinations(line))
             for target in found:
                 problem = resolve(context, targets, path, target)
                 if problem:
                     yield path, number, problem
+        for number in unclosed:
+            yield path, number, 'HTML comment never closed: nothing after it is checked; close it with -->'
 
 
 RULES = (

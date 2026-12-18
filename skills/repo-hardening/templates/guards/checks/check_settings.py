@@ -43,6 +43,17 @@ class GuardConfigTest(unittest.TestCase):
         before = history([entry('file-size', Changed='#7, 2026-02-01, an earlier reason.')])
         self.assertEqual(len(self.found(dict(size_limit=5000), before, history_before=before)), 1)
 
+    def test_reformatting_an_old_record_is_not_a_new_one(self):
+        before = history([entry('file-size', Changed='#7, 2026-12-01, excluded generated fixtures.')])
+        for now in ('#7, 2026-12-01,  excluded generated fixtures.', '#7, 2026-12-01; excluded generated fixtures.',
+                    '#7, 2026-12-01, excluded generated fixtures, reworded.'):
+            with self.subTest(now=now):
+                self.assertEqual(len(self.found(dict(size_limit=5000), history([entry('file-size', Changed=now)]),
+                                                history_before=before)), 1)
+        both = history([entry('file-size', Changed='#7, 2026-12-01, excluded generated fixtures.')
+                        .replace('\n\n', '\n- **Changed:** #8, 2026-12-02, limit raised for parsers.\n\n')])
+        self.assertEqual(self.found(dict(size_limit=5000), both, history_before=before), [])
+
     def test_test_command_and_enforcement_location_changes_need_records(self):
         self.assertEqual(self.found(dict(test_command=('true',)), history([entry('file-size')])),
                          ['test_command changed (runtime rules and the product tests run through it)'

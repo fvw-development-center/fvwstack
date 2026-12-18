@@ -71,6 +71,22 @@ class HistoryTest(unittest.TestCase):
             with self.subTest(changed=changed):
                 self.assertEqual(self.found(history([entry('a', Changed=changed)])), [message])
 
+    def test_any_change_ref_pattern_applies_to_the_change_alone(self):
+        for pattern in (r'local-([a-z]+)|#([0-9]+)', r'^(local-[a-z]+|#[0-9]+)$', r'(?i)LOCAL-[a-z]+|#[0-9]+'):
+            for ref in ('local-x', '#7'):
+                with self.subTest(pattern=pattern, ref=ref):
+                    good = entry('a', Added=f'{ref}, 2026-01-02', Changed=f'{ref}, 2026-02-01, generated code moved.')
+                    self.assertEqual(self.found(history([good]), change_ref=pattern), [])
+                    bad = entry('a', Added=f'{ref}, 2026-01-02', Changed=f'{ref}, 2026-02-01, <why>')
+                    self.assertEqual(len(self.found(history([bad]), change_ref=pattern)), 1)
+
+    def test_dates_must_exist_and_reasons_must_say_something(self):
+        for changed in ('#7, 2026-02-31, generated code.', '#7, 2026-12-01,,', '#7, 2026-12-01, ;:'):
+            with self.subTest(changed=changed):
+                self.assertEqual(len(self.found(history([entry('a', Changed=changed)]))), 1)
+        self.assertEqual(len(self.found(history([entry('a', Added='#3, 2026-13-02')]))), 1)
+        self.assertEqual(len(self.found(history([], [entry('a', retired='#9, 2026-02-03, --')]), rules={})), 1)
+
     def test_a_custom_change_reference_still_needs_the_date_and_reason(self):
         custom = r'local-[a-z]+|#[0-9]+'
         self.assertEqual(self.found(history([entry('a', Added='local-x, 2026-01-02', Changed='local-adjust, 2026-02-01, why.')]),
