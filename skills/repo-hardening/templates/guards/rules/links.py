@@ -79,6 +79,9 @@ def _mask_inline(text):
     return ''.join(out)
 
 
+THEMATIC_BREAK = re.compile(r' {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$')
+
+
 def list_item(expanded):
     """The column where a list item's content starts, or None when the line is not a list item.
 
@@ -86,7 +89,7 @@ def list_item(expanded):
     code as the first content) put the content one column after the marker.
     """
     marker = re.match(r' {0,3}(?:[-*+]|\d{1,9}[.)])', expanded)
-    if not marker:
+    if not marker or THEMATIC_BREAK.match(expanded):
         return None
     rest = expanded[marker.end():]
     if not rest.strip():
@@ -117,7 +120,7 @@ def prose(text, unclosed=None):
                 yield number, line
         paragraph.clear()
 
-    fence, fence_indent, comment_from, comment_depth, depth = None, 0, None, 0, 0
+    fence, block_indent, comment_from, comment_depth, depth = None, 0, None, 0, 0
     previous_blank, in_indented, in_list, item_indent = True, False, False, 0
     for number, raw in enumerate(text.split('\n'), 1):
         quote = QUOTE.match(raw)
@@ -125,13 +128,18 @@ def prose(text, unclosed=None):
         line = raw[quote.end():] if quote else raw
         expanded = line.expandtabs(4)
         indent = len(expanded) - len(expanded.lstrip(' '))
+        # A fence or comment block opened inside a list item ends when a line leaves the item.
+        leaves = bool(line.strip()) and indent < block_indent
         if fence:
-            closing = FENCE.match(expanded[min(indent, fence_indent):])
+            closing = FENCE.match(expanded[min(indent, block_indent):])
             if closing and closing[1][0] == fence[0] and len(closing[1]) >= len(fence) and not closing[2].strip():
                 fence = None
-            continue
+                continue
+            if not leaves:
+                continue
+            fence = None
         if comment_from:
-            if quote_depth >= comment_depth:  # a comment block inside a quote ends with the quote
+            if quote_depth >= comment_depth and not leaves:  # a comment block in a quote ends with the quote
                 if '-->' in line:
                     comment_from, previous_blank = None, False
                 continue
@@ -141,6 +149,7 @@ def prose(text, unclosed=None):
         item = list_item(expanded[within:])
         item = None if item is None else item + within
         # Indented code: four columns past the enclosing list item's content, or the margin.
+        was_indented = in_indented
         in_indented = (not blank and indent >= (item_indent + 4 if in_list else 4)
                        and (in_indented or previous_blank))
         if item and not in_indented:
@@ -149,23 +158,25 @@ def prose(text, unclosed=None):
         elif in_list and (blank or indent >= item_indent):
             content = expanded[item_indent:]
         else:
-            if not blank and (previous_blank or BLOCK_START.match(line)):  # an unindented line after a
-                in_list, item_indent = False, 0                            # paragraph line continues it
+            if not blank and (previous_blank or BLOCK_START.match(line) or THEMATIC_BREAK.match(expanded)):  # else lazy:
+                in_list, item_indent = False, 0  # an unindented line after a paragraph line continues it
+                in_indented = indent >= 4 and (was_indented or previous_blank)  # measured from the margin now
             content = expanded
-        if blank or quote_depth != depth or BLOCK_START.match(line) or HEADING_LINE.match(content):
+        if (blank or quote_depth != depth or BLOCK_START.match(line) or HEADING_LINE.match(content)
+                or THEMATIC_BREAK.match(content)):
             yield from flush()
         depth = quote_depth
         if not in_indented:
             opening = FENCE.match(content)
             if opening and not (opening[1][0] == '`' and '`' in opening[2]):
                 yield from flush()
-                fence, fence_indent = opening[1], len(expanded) - len(content)
+                fence, block_indent = opening[1], len(expanded) - len(content)
                 previous_blank = False
                 continue
             if COMMENT_BLOCK.match(content):
                 yield from flush()
                 if '-->' not in content[content.index('<!--') + 2:]:  # <!--> and <!---> close at once
-                    comment_from, comment_depth = number, quote_depth
+                    comment_from, comment_depth, block_indent = number, quote_depth, len(expanded) - len(content)
                 previous_blank = False
                 continue
         previous_blank = blank

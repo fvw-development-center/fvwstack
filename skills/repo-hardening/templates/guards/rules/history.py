@@ -21,6 +21,8 @@ CHANGED = re.compile(r'^- \*\*Changed:\*\*[ \t]*(.*)$', re.MULTILINE)
 
 
 # Every record reads "<change>, <date>[, <reason>]". The grammar is fixed; change_ref is applied to the change alone.
+# A time of day, with an optional zone: not a reason by itself.
+TIME = re.compile(r'(?<![\w:])T?\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[ \t]*(?:Z|UTC|GMT|[A-Z]{3,4}|[+-]\d{2}:?\d{2}))?(?![\w:])')
 RECORD = re.compile(r'(.+?), (\d{4}-\d{2}-\d{2})(?:(?:[,;:][ \t]*|[ \t]+)(.*))?')
 
 
@@ -39,7 +41,7 @@ def parts(value, change_ref):
 def record(value, change_ref):
     """parts() with a real reason: separated from the date, with words in it, and no template marker."""
     found = parts(value, change_ref)
-    if not found or not re.search(r'[^\W\d_]', found[2]) or PLACEHOLDER.search(found[2]):
+    if not found or not re.search(r'[^\W\d_]{2,}', TIME.sub(' ', found[2])) or PLACEHOLDER.search(found[2]):
         return None
     return found
 
@@ -165,6 +167,17 @@ def checked(context):
             now = set(active) | set(sections['Retired'])
             for rule_id in sorted((set(before[0]['Active']) | set(before[0]['Retired'])) - now):
                 yield path, 1, f'{rule_id} was deleted from the history: entries are never deleted; move it to Retired'
+            current = dict(sections['Retired'], **active)
+            for section in before[0].values():
+                for rule_id, (_, _, body) in sorted(section.items()):
+                    if rule_id not in current:
+                        continue
+                    kept = {' '.join(value.split()) for value in CHANGED.findall(current[rule_id][2])}
+                    for value in CHANGED.findall(body):
+                        if ' '.join(value.split()) not in kept:
+                            yield path, current[rule_id][0], (
+                                f'{rule_id}: the Changed line "{value.strip()}" was edited or removed: '
+                                'Changed lines are never edited or deleted; add a new one')
 
 
 RULES = (

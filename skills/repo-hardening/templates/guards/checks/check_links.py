@@ -80,6 +80,13 @@ class LinksTest(unittest.TestCase):
             '- <!-- draft\n\n  [hidden](gone.md)\n  -->\n\n[gone](m-c.md)': [(6, missing.format('m-c.md'))],
             '1. item\n\n   ```\n   [code](gone.md)\n   ```\n\n   [gone](m-d.md)': [(7, missing.format('m-d.md'))],
             '- item\nlazy [gone](m-e.md)\n\n    [gone](m-f.md)': [(2, missing.format('m-e.md')), (4, missing.format('m-f.md'))],
+            '- ```md\n  [example](gone.md)\n- [live](m-g.md)\n\n[end](m-h.md)': [(3, missing.format('m-g.md')),
+                                                                       (5, missing.format('m-h.md'))],
+            '- <!-- comment\n- [sib](m-i.md)\n\n<!-- separate -->\n[after](m-j.md)': [(2, missing.format('m-i.md')),
+                                                                                 (5, missing.format('m-j.md'))],
+            '- item\n---\n\n    [example](gone.md)': [],
+            '- - -\n\n    [code](gone.md)\n\n[real](m-k.md)': [(5, missing.format('m-k.md'))],
+            '2026. was a year [x](m-l.md)\n\n     [code](gone.md)': [(1, missing.format('m-l.md'))],
         }
         for readme, expected in cases.items():
             with self.subTest(readme=readme):

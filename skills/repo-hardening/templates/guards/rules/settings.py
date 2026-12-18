@@ -45,13 +45,9 @@ def records(text, rule_id, change_ref):
 
 
 def recorded(before, now):
-    """Whether `now` holds a new decision: a record whose change and whose (date, reason) are both new.
-
-    Rewording, reformatting, duplicating or renaming the reference of an old record is not a new decision.
-    """
-    changes = {change for change, _, _ in before}
-    reasons = {(day, reason) for _, day, reason in before}
-    return any(change not in changes and (day, reason) not in reasons for change, day, reason in set(now))
+    """Whether `now` adds a record: more distinct records than the base, one of them new. guard-history
+    also keeps old Changed lines append-only, so overwriting an old record is refused twice over."""
+    return len(set(now)) > len(set(before)) and bool(set(now) - set(before))
 
 
 def checked(context):

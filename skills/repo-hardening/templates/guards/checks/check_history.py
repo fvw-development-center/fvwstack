@@ -82,10 +82,12 @@ class HistoryTest(unittest.TestCase):
 
     def test_dates_must_exist_and_reasons_must_say_something(self):
         for changed in ('#7, 2026-02-31, generated code.', '#7, 2026-12-01,,', '#7, 2026-12-01, ;:', '#7, 2026-12-01raised.',
-                        '#7, 2026-12-18T11:30:00Z', '#7, 2026-12-18', '#7, 2026-12-18, 11:30'):
+                        '#7, 2026-12-18T11:30:00Z', '#7, 2026-12-18', '#7, 2026-12-18, 11:30',
+                        '#7, 2026-12-18 11:30:00Z', '#7, 2026-12-18, 11:30 UTC', '#7, 2026-12-18, 09:00+01:00'):
             with self.subTest(changed=changed):
                 self.assertEqual(len(self.found(history([entry('a', Changed=changed)]))), 1)
         self.assertEqual(len(self.found(history([entry('a', Added='#3, 2026-13-02')]))), 1)
+        self.assertEqual(self.found(history([entry('a', Changed='#7, 2026-12-18, 11:30 UTC: raised for parsers.')])), [])
         self.assertEqual(len(self.found(history([], [entry('a', retired='#9, 2026-02-03, --')]), rules={})), 1)
 
     def test_a_custom_change_reference_still_needs_the_date_and_reason(self):
@@ -139,6 +141,21 @@ class HistoryTest(unittest.TestCase):
         context = repository.context(base, {'a': 'code'}, history='docs/GUARDS.md')
         self.assertEqual(sorted(m for _, _, m in breaches(RULE, context)),
                          ['b was deleted from the history: entries are never deleted; move it to Retired'])
+
+    def test_changed_lines_at_the_base_are_never_edited_or_deleted(self):
+        old = '#7, 2026-12-01, excluded generated fixtures.'
+        before = history([entry('a', Changed=old)])
+        message = (f'a: the Changed line "{old}" was edited or removed: '
+                   'Changed lines are never edited or deleted; add a new one')
+        added = entry('a', Changed=old).replace('\n\n', '\n- **Changed:** #8, 2026-12-18, parsers are generated.\n\n')
+        self.assertEqual(self.found(history([added]), base_text=before), [])
+        self.assertEqual(self.found(history([entry('a', Changed='#7, 2026-12-01,   excluded  generated fixtures.  ')]),
+                                    base_text=before), [])
+        for now in ('#70, 2026-12-01, excluded generated fixtures.', '#8, 2026-12-18, parsers are generated.', None):
+            with self.subTest(now=now):
+                self.assertEqual(self.found(history([entry('a', Changed=now)]), base_text=before), [message])
+        retired = history([], [entry('a', Changed=old, retired='#9, 2026-12-20, superseded.')])
+        self.assertEqual(self.found(retired, rules={}, base_text=before), [])
 
     def test_a_base_with_crlf_line_ends_is_still_compared(self):
         before = history([entry('a'), entry('b')]).replace('\n', '\r\n').encode()
