@@ -113,8 +113,17 @@ class GuardConfigTest(unittest.TestCase):
         self.assertEqual(self.found(dict(exclude=('junk/',)), size_only, rules=(('layout', 'repo'),)), [])
 
     def test_a_prefix_an_earlier_kit_never_matched_is_new_when_written_canonically(self):
-        self.assertEqual(self.found(dict(exclude=('src',)), history([entry('file-size')]), base=dict(BASE, exclude=['./src/'])),
-                         ['exclude gained src' + NEEDS.format('file-size')])
+        for old in (['./src/'], ['/src'], ['../src'], ['.']):
+            with self.subTest(old=old):
+                self.assertEqual(self.found(dict(exclude=('src',)), history([entry('file-size')]),
+                                            base=dict(BASE, exclude=old)),
+                                 ['exclude gained src' + NEEDS.format('file-size')])
+        for old in (['vendor', 'vendor/'], ['vendor', '../outside', '/vendor', '.']):
+            with self.subTest(old=old):  # cleaning up settings an earlier kit accepted needs no record
+                self.assertEqual(self.found(dict(exclude=('vendor',)), history([entry('file-size')]),
+                                            base=dict(BASE, exclude=old)), [])
+                self.assertEqual(self.found(dict(exclude=()), history([entry('file-size')]),
+                                            base=dict(BASE, exclude=old)), [])
 
     def test_retiring_a_rule_in_the_change_records_its_loosening(self):
         pattern = {'id': 'no-sleep', 'scope': 'tests', 'pattern': 'sleep', 'files': ['tests/**'], 'message': 'wait'}
@@ -181,7 +190,10 @@ class SettingsFileTest(unittest.TestCase):
                          (('npm', 'test'), frozenset({'.ts'}), 500, frozenset({'test_command', 'size_extensions'})))
         self.assertEqual(parse('{"size_extensions": ["ts", ".Go"]}')[0].size_extensions, frozenset({'.ts', '.go'}))
         self.assertEqual(parse('{"exclude": ["vendor/", "gen/api"]}')[0].exclude, ('vendor', 'gen/api'))
-        self.assertEqual(parse('{"exclude": ["./vendor/", "gen\\\\api", "src"]}', base=True)[0].exclude, ('src',))
+        self.assertEqual(parse('{"exclude": ["./vendor/", "/abs", ".", "src", "src/"]}', base=True)[0].exclude,
+                         ('./vendor', '/abs', '.', 'src'))
+        with self.assertRaises(ValueError):
+            parse('{"test_command": ["cat", "\\u0000"]}')
         for bad in ('[]', '{"size_limit": "500"}', '{"exclude": "vendor/"}', '{"exclude": ["../x"]}',
                     '{"exclude": ["vendor", "vendor/"]}', '{"exclude": ["./vendor/"]}', '{"exclude": ["gen\\\\api"]}', '{"colour": 1}', '{"test_command": [""]}',
                     '{"change_ref": "local-["}', '{"size_extensions": ["src/*.ts"]}',

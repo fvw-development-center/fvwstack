@@ -1,7 +1,6 @@
 import unittest
 
 from checks.support import Repository, breaches
-from rules import registry
 from rules.options import Pattern, parse
 from rules.patterns import rules_for
 
@@ -74,16 +73,17 @@ class PatternsTest(unittest.TestCase):
     def test_each_pattern_is_a_registered_rule_with_its_scope(self):
         config = parse('{"patterns": [{"id": "no-sleep-in-tests", "scope": "tests", "pattern": "x", '
                        '"files": ["**"], "message": "m"}]}')[0]
-        self.assertIn(('no-sleep-in-tests', 'tests'), [(rule.id, rule.scope) for rule in registry(config)])
         from rules.kit import Rule
         import rules.patterns as patterns
+        registry = patterns.registry  # with fixture rules only, never the adopter's registry
+        self.assertIn(('no-sleep-in-tests', 'tests'), [(rule.id, rule.scope) for rule in registry((), config)])
         custom = (Rule('no-sleep-in-tests', 'tests', 'sleeping', lambda context: ()),)
         with self.assertRaises(ValueError):
             patterns.registry(custom, config)
         both = parse('{"patterns": [{"id": "old-cli", "scope": "code", "pattern": "x", "files": ["**"], "message": "m"}], '
                      '"enforced_elsewhere": {"old-cli": ["ci:lint", "guards/config.json"]}}')[0]
         with self.assertRaises(ValueError):
-            registry(both)
+            registry((), both)
         with self.assertRaises(ValueError):
             parse('{"patterns": [{"id": "layout", "scope": "repo", "pattern": "x", "files": ["**"], "message": "m"}]}')
 

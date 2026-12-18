@@ -6,7 +6,7 @@ import unittest
 
 from checks.support import Repository, breaches, symlink
 from rules.generated import RULES
-from rules.kit import GuardError
+from rules.kit import GuardError, Rule
 from rules.options import parse
 
 RULE = RULES[0]
@@ -86,10 +86,20 @@ class GeneratedTest(unittest.TestCase):
         if sys.platform == 'win32':
             return
         (repository.root / 'gen').chmod(0o755)
-        output = io.StringIO()
-        with redirect_stdout(output), self.assertRaises(GuardError):
-            run.check(repository.context(generated={'a.txt': writer, 'b.txt': ('./gen',)}))
-        self.assertIn('a.txt:1: [generated-files-current] `', output.getvalue())
+        self.addCleanup(setattr, run, 'registry', run.registry)
+
+        def broken(context):
+            raise ValueError('a setting that cannot be read')
+        cases = ((GuardError, (RULE,), {'a.txt': writer, 'b.txt': ('./gen',)}),
+                 (ValueError, (RULE, Rule('later', 'repo', 'x', broken)), {'a.txt': writer}))
+        for error, rules, generated in cases:
+            with self.subTest(error=error.__name__):
+                run.registry = lambda config, rules=rules: rules  # these rules only, never the adopter's registry
+                (repository.root / 'src.txt').write_text('base')
+                output = io.StringIO()
+                with redirect_stdout(output), self.assertRaises(error):
+                    run.check(repository.context(generated=generated))
+                self.assertIn('a.txt:1: [generated-files-current] `', output.getvalue())
 
     def test_a_generator_that_times_out_is_reported_with_what_it_wrote(self):
         import rules.generated as generated

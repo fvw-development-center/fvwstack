@@ -64,14 +64,17 @@ class Config:
 def _strings(value, name):
     if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
         raise ValueError(f'{name} must be a list of non-empty strings')
+    if any('\0' in item for item in value):
+        raise ValueError(f'{name}: a string holds a NUL character')
     return value
 
 
 def parse(text, where=CONFIG_FILE, base=False):
     """(Config, the keys the file sets). Raises ValueError naming the problem.
 
-    `base` reads the settings of the revision a change is compared with. There, an exclude prefix
-    not in canonical form is dropped: earlier kits matched prefixes as written, so it never applied."""
+    `base` reads the settings of the revision a change is compared with. There, exclude is read as
+    earlier kits read it: literal prefixes without a trailing slash, any spelling, each counted once.
+    A prefix that never matched under them (./src) is then new when written canonically (src)."""
     try:
         data = json.loads(text)
     except ValueError as error:
@@ -89,17 +92,18 @@ def parse(text, where=CONFIG_FILE, base=False):
         if key == 'test_command':
             out[key] = None if value is None else tuple(_strings(value, name))
         elif key == 'exclude':
+            if base:  # as earlier kits read it: literal prefixes, without a trailing slash
+                out[key] = tuple(dict.fromkeys(item.rstrip('/') for item in _strings(value, name)))
+                continue
             prefixes = []
             for item in _strings(value, name):
                 prefix = _path(item, name, root=False)
                 if prefix != item.rstrip('/'):
-                    if base:
-                        continue
                     raise ValueError(f'{name}: write {item!r} as {prefix + "/"!r}, relative to the root')
+                if prefix in prefixes:
+                    raise ValueError(f'{name}: a prefix is listed twice')
                 prefixes.append(prefix)
             prefixes = tuple(prefixes)
-            if len(set(prefixes)) != len(prefixes):
-                raise ValueError(f'{name}: a prefix is listed twice')
             out[key] = prefixes
         elif key == 'size_extensions':
             suffixes = frozenset(item if item.startswith('.') else '.' + item

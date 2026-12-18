@@ -39,7 +39,7 @@ def check(context):
         for rule in registry(context.config):
             for path, line, message in rule.check(context):
                 breaches.append((relative(context.root, path), line, rule.id, message))
-    except GuardError:
+    except (GuardError, ValueError):
         for path, line, rule_id, message in sorted(breaches):  # found before the setup problem: still true
             print(f'{path}:{line}: [{rule_id}] {message}')
         raise
