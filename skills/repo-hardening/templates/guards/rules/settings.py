@@ -8,7 +8,7 @@ history entry. The base's settings are read as data, never run. A setting the ba
 set is compared with the kit's default. A moved data file is still compared with its old path by
 the rule that owns it, so a recorded move never resets a ratchet.
 """
-from .history import parse, valid_changes
+from .history import CHANGED, key, parse, record
 from .kit import Rule, base_config, base_path, read, text_at_base
 from .options import CONFIG_FILE
 
@@ -33,21 +33,24 @@ def loosened(before, now):
         yield 'guard-config', 'test_command changed (runtime rules and the product tests run through it)'
 
 
-def records(text, rule_id, change_ref):
-    """The parsed valid Changed records in one rule's entry: (change, date, reason with spaces collapsed)."""
+def changed_lines(text, rule_id):
+    """Every Changed value in one rule's entry, valid or not."""
     parsed = parse(text) if text is not None else None
-    if parsed is None:
-        return []
-    for section in parsed[0].values():
+    for section in (parsed[0].values() if parsed else ()):
         if rule_id in section:
-            return valid_changes(section[rule_id][2], change_ref)
+            return CHANGED.findall(section[rule_id][2])
     return []
 
 
-def recorded(before, now):
-    """Whether `now` adds a record: more distinct records than the base, one of them new. guard-history
-    also keeps old Changed lines append-only, so overwriting an old record is refused twice over."""
-    return len(set(now)) > len(set(before)) and bool(set(now) - set(before))
+def recorded(before, now, change_ref):
+    """Whether `now` adds a record: more distinct records than the base, and one the base did not say,
+    valid under the current change_ref. Records are compared by what they say, not by which pattern
+    accepts them, so changing change_ref neither creates nor removes old records. guard-history also
+    keeps old Changed lines append-only."""
+    said = {key(value) for value in before}
+    added = [value for value in now if key(value) not in said]
+    return (len({key(value) for value in now}) > len(said)
+            and any(record(value, change_ref) for value in added))
 
 
 def checked(context):
@@ -65,9 +68,8 @@ def checked(context):
     now_text = read(history_now) if history_now.is_file() else None
     base_text = text_at_base(context, base_path(context, 'history'))
     for rule_id, what in loosened(before[0], context.config):
-        # Each revision's records are read with that revision's own change_ref.
-        if not recorded(records(base_text, rule_id, before[0].change_ref),
-                        records(now_text, rule_id, context.config.change_ref)):
+        if not recorded(changed_lines(base_text, rule_id), changed_lines(now_text, rule_id),
+                        context.config.change_ref):
             yield where, 1, (f'{what}: loosening a guard needs a new "- **Changed:** <change>, <date>, <why>" line '
                              f'in the {rule_id} history entry')
 

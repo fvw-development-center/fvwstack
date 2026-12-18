@@ -94,6 +94,9 @@ class LinksTest(unittest.TestCase):
             '- ```md\n  > [example](gone.md)\n  ```\n\n  [live](m-p.md)': [(5, missing.format('m-p.md'))],
             '- <!-- x\n  > [example](gone.md)\n  -->\n\n  [live](m-q.md)\n- [sib](m-r.md)': [
                 (5, missing.format('m-q.md')), (6, missing.format('m-r.md'))],
+            '- first\n  > note\n\n    [live](m-s.md)': [(4, missing.format('m-s.md'))],
+            '> - a\n>   - b\n>\n>   [in](m-t.md)\n\n    [code](gone.md)': [(4, missing.format('m-t.md'))],
+            '10. first\n    ## `Title\n    [live](m-u.md) and `code`.': [(3, missing.format('m-u.md'))],
         }
         for readme, expected in cases.items():
             with self.subTest(readme=readme):

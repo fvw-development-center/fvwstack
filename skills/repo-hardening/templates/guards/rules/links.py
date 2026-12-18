@@ -16,7 +16,7 @@ reference-style uses ([text][ref]; their definitions are checked), links split a
 anchors into non-Markdown files (#L10). A comment opened at the start of a line and never closed is
 reported. List items are measured from their content column, so fences, comments and indented code
 inside them are found. Not modelled: anchors produced by HTML headings, raw HTML blocks other than
-comments, and lists nested inside block quotes beyond their quote markers.
+comments, and block quotes that open inside a list item (- > ...).
 """
 import os
 import re
@@ -135,7 +135,7 @@ def prose(text, unclosed=None):
         paragraph.clear()
 
     fence, fence_depth, block_indent, comment_from, comment_depth, depth = None, 0, 0, None, 0, 0
-    previous_blank, in_indented, items = True, False, []  # items: content columns of the open list items
+    previous_blank, in_indented, items = True, False, []  # items: (quote depth, content column) of open list items
     for number, raw in enumerate(text.split('\n'), 1):
         if fence or comment_from:
             # Inside a block, only the quote markers of its own containers are syntax; a further > is text.
@@ -160,24 +160,27 @@ def prose(text, unclosed=None):
         expanded = line.expandtabs(4)
         indent = len(expanded) - len(expanded.lstrip(' '))
         blank = not line.strip()
-        if quote_depth != depth:
-            items = []  # lists inside a quote end with it
-        stripped = expanded.lstrip(' ')
-        starts_block = (BLOCK_START.match(line) or THEMATIC_BREAK.match(expanded) or FENCE.match(stripped)
-                        or COMMENT_BLOCK.match(stripped))
+        while items and items[-1][0] > quote_depth:
+            items.pop()  # lists opened inside a quote end with it; lists around it carry on
+        here = [column for level, column in items if level == quote_depth]
+        top = here[-1] if here else 0
+        relative = expanded[top:] if indent >= top else expanded  # the line as the innermost item sees it
+        starts_block = any(test(text) for text in (expanded, relative) for test in (
+            BLOCK_START.match, HEADING_LINE.match, THEMATIC_BREAK.match, FENCE.match, COMMENT_BLOCK.match))
         lazy = bool(paragraph) and not blank and not previous_blank and not starts_block and quote_depth == depth
         if not blank and not lazy:
-            while items and indent < items[-1]:  # leave only the items this line is outdented from
-                items.pop()
-        column = items[-1] if items else 0
+            while items and items[-1][0] == quote_depth and indent < items[-1][1]:
+                items.pop()  # leave only the items this line is outdented from
+        here = [column for level, column in items if level == quote_depth]
+        column = here[-1] if here else 0
         # Indented code: four columns past the enclosing list item's content, or the margin.
         was_indented = in_indented
         in_indented = (not blank and not lazy and indent >= column + 4 and (was_indented or previous_blank))
         item = None if in_indented or lazy else list_item(expanded[column:])
         if item is not None:
-            items.append(item + column)
+            items.append((quote_depth, item + column))
             content = expanded[item + column:]
-        elif items and not lazy and (blank or indent >= column):
+        elif here and not lazy and (blank or indent >= column):
             content = expanded[column:]
         else:
             content = expanded

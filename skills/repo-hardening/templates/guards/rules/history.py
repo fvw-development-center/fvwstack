@@ -24,6 +24,9 @@ CHANGED = re.compile(r'^- \*\*Changed:\*\*[ \t]*(.*)$', re.MULTILINE)
 # A time of day, with an optional zone: not a reason by itself.
 TIME = re.compile(r'(?<![\w:])T?\d{1,2}(?::\d{2}){1,2}(?:\.\d+)?(?:[ \t]*(?i:[ap]\.?m\.?)(?![\w]))?'
                   r'(?:[ \t]*(?:(?i:z|utc|gmt)|[A-Z]{3,4}|[+-]\d{2}:?\d{2})(?![\w:]))?(?![\w:])')
+# A reason that is only a time, with any zone written any way (CET, cet, Europe/Berlin, +01:00).
+TIME_ONLY = re.compile(r'T?\d{1,2}(?::\d{2}){1,2}(?:\.\d+)?[ \t]*(?:[ap]\.?m\.?)?[ \t]*'
+                       r'(?:z|[a-z]{2,5}|[a-z]+(?:/[a-z_+-]+)+|[+-]\d{2}:?\d{2})?[ \t.]*', re.IGNORECASE)
 RECORD = re.compile(r'(.+?), (\d{4}-\d{2}-\d{2})(?:(?:[,;:][ \t]*|[ \t]+)(.*))?')
 
 
@@ -42,9 +45,18 @@ def parts(value, change_ref):
 def record(value, change_ref):
     """parts() with a real reason: separated from the date, with words in it, and no template marker."""
     found = parts(value, change_ref)
-    if not found or not re.search(r'[^\W\d_]{2,}', TIME.sub(' ', found[2])) or PLACEHOLDER.search(found[2]):
+    if (not found or TIME_ONLY.fullmatch(found[2]) or not re.search(r'[^\W\d_]{2,}', TIME.sub(' ', found[2]))
+            or PLACEHOLDER.search(found[2])):
         return None
     return found
+
+
+def key(value):
+    """What a record says, whatever change_ref accepts: (change, date, reason) with spaces collapsed."""
+    found = RECORD.fullmatch(value.strip())
+    if not found:
+        return ' '.join(value.split())
+    return found[1], found[2], ' '.join((found[3] or '').split())
 
 
 def valid_changes(body, change_ref):
@@ -90,7 +102,7 @@ def parse(text):
     return sections, duplicates
 
 
-def complete(fields, body, retired, change_ref, old=()):
+def complete(fields, body, retired, change_ref):
     filled = {}
     for name in FIELDS + (('Retired',) if retired else ()):
         value = fields.get(name, '').strip()
@@ -101,14 +113,13 @@ def complete(fields, body, retired, change_ref, old=()):
     if 'Scope' in filled and filled['Scope'] not in SCOPES:
         yield f"Scope is one of {', '.join(SCOPES)}"
     for name in ('Added', 'Retired'):
-        if name in filled and ' '.join(filled[name].split()) not in old and not parts(filled[name], change_ref):
+        if name in filled and not parts(filled[name], change_ref):
             yield f'{name} starts with the change and the date, e.g. "#12, 2026-01-31" or "local-adopt-guards, 2026-01-31"'
-    if ('Retired' in filled and ' '.join(filled['Retired'].split()) not in old
-            and parts(filled['Retired'], change_ref) and not record(filled['Retired'], change_ref)):
+    if 'Retired' in filled and parts(filled['Retired'], change_ref) and not record(filled['Retired'], change_ref):
         yield 'Retired gives the reason after the change and date'
     seen = set()
     for value in CHANGED.findall(body):
-        found = record(value, change_ref) or (' '.join(value.split()) in old and ('old', ' '.join(value.split())))
+        found = record(value, change_ref)
         if found and found in seen:
             yield 'each Changed line records a different change; remove the repeated one'
         seen.add(found)
@@ -142,18 +153,9 @@ def checked(context):
     sections, duplicates = parsed
     for line, rule_id in duplicates:
         yield path, line, f'{rule_id} has more than one entry: keep one, in Active or Retired'
-    # Records already at the base were checked with the base's change_ref and are append-only;
-    # only new ones are held to the current pattern, so change_ref can be narrowed going forward.
-    old_records = {}
-    base_raw = text_at_base(context, base_path(context, 'history')) if context.base else None
-    base_parsed = parse(base_raw) if base_raw is not None else None
-    for section in (base_parsed[0].values() if base_parsed else ()):
-        for rule_id, (_, fields, body) in section.items():
-            values = CHANGED.findall(body) + [fields[k] for k in ('Added', 'Retired') if k in fields]
-            old_records.setdefault(rule_id, set()).update(' '.join(v.split()) for v in values)
     for name, entries in sections.items():
         for rule_id, (line, fields, body) in entries.items():
-            for problem in complete(fields, body, name == 'Retired', config.change_ref, old_records.get(rule_id, ())):
+            for problem in complete(fields, body, name == 'Retired', config.change_ref):
                 yield path, line, f'{rule_id}: {problem}'
     yield from elsewhere(context, path)
     expected = set(context.rules) | set(config.enforced_elsewhere)

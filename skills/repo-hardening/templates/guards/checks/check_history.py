@@ -85,7 +85,7 @@ class HistoryTest(unittest.TestCase):
                         '#7, 2026-12-18T11:30:00Z', '#7, 2026-12-18', '#7, 2026-12-18, 11:30',
                         '#7, 2026-12-18 11:30:00Z', '#7, 2026-12-18, 11:30 UTC', '#7, 2026-12-18, 09:00+01:00',
                         '#7, 2026-12-18 11:30 utc', '#7, 2026-12-18 11:30 PM', '#7, 2026-12-18 11:30AM',
-                        '#7, 2026-12-18 11:30 p.m. CET'):
+                        '#7, 2026-12-18 11:30 p.m. CET', '#7, 2026-12-18 11:30 cet', '#7, 2026-12-18 11:30 Europe/Berlin'):
             with self.subTest(changed=changed):
                 self.assertEqual(len(self.found(history([entry('a', Changed=changed)]))), 1)
         self.assertEqual(len(self.found(history([entry('a', Added='#3, 2026-13-02')]))), 1)
@@ -161,13 +161,10 @@ class HistoryTest(unittest.TestCase):
         retired = history([], [entry('a', Changed=old, retired='#9, 2026-12-20, superseded.')])
         self.assertEqual(self.found(retired, rules={}, base_text=before), [])
 
-    def test_records_from_the_base_keep_their_form_when_change_ref_narrows(self):
-        before = history([entry('a', Added='local-start, 2026-01-02', Changed='local-old, 2026-12-01, fixtures.')])
-        narrowed = entry('a', Added='local-start, 2026-01-02', Changed='local-old, 2026-12-01, fixtures.')
-        self.assertEqual(self.found(history([narrowed]), base_text=before, change_ref=r'#\d+'), [])
-        added = narrowed.replace('\n\n', '\n- **Changed:** local-new, 2026-12-18, parsers.\n\n')
-        self.assertEqual(self.found(history([added]), base_text=before, change_ref=r'#\d+'), [
-            'a: each Changed line gives the change, the date and the reason, e.g. "#12, 2026-01-31, generated code moved"'])
+    def test_narrowing_change_ref_keeps_the_old_forms_in_the_union(self):
+        text = history([entry('a', Added='local-start, 2026-01-02', Changed='local-old, 2026-12-01, fixtures.')])
+        self.assertEqual(len(self.found(text, change_ref=r'#\d+')), 2)  # Added and Changed no longer match
+        self.assertEqual(self.found(text, change_ref=r'#\d+|local-[A-Za-z0-9][\w.-]*'), [])
 
     def test_a_base_with_crlf_line_ends_is_still_compared(self):
         before = history([entry('a'), entry('b')]).replace('\n', '\r\n').encode()

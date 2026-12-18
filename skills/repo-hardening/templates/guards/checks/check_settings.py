@@ -70,6 +70,20 @@ class GuardConfigTest(unittest.TestCase):
         self.assertEqual(self.found(dict(size_limit=5000), with_lines(old, '#7, 2026-12-18, parsers are generated.'),
                                     history_before=before), [])
 
+    def test_changing_change_ref_neither_creates_nor_removes_records(self):
+        old = 'local-old, 2026-12-01, excluded generated fixtures.'
+        before = history([entry('file-size', Changed=old)])
+        narrow, wide = r'#\d+', r'#\d+|local-[a-z]+'
+        # The old record was outside the base's pattern; widening it now does not make it new.
+        self.assertEqual(len(self.found(dict(size_limit=5000, change_ref=wide), before, history_before=before,
+                                        base=dict(BASE, change_ref=narrow))), 2)  # the limit and change_ref
+        # Narrowing it does not hide the old record from the count, so one added decision is enough.
+        added = history([entry('file-size', Changed=old).replace(
+            '\n\n', '\n- **Changed:** #11, 2026-12-18, parsers are generated.\n\n')])
+        found = self.found(dict(size_limit=5000, change_ref=narrow), added, history_before=before,
+                           base=dict(BASE, change_ref=wide))
+        self.assertNotIn('size_limit rose from 500 to 5000' + NEEDS.format('file-size'), found)
+
     def test_test_command_and_enforcement_location_changes_need_records(self):
         self.assertEqual(self.found(dict(test_command=('true',)), history([entry('file-size')])),
                          ['test_command changed (runtime rules and the product tests run through it)'
