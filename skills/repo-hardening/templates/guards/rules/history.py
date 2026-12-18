@@ -7,7 +7,7 @@ it and why. With a base revision, every entry at the base is still present, Acti
 import re
 
 from .kit import Rule, base_path, read, text_at_base
-from .options import SCOPES
+from .options import SCOPES, WHERE
 
 FIELDS = ('Scope', 'Added', 'Prevents', 'Incident', 'Comply')
 ENTRY = re.compile(r'^### (\S+)[ \t]*$', re.MULTILINE)
@@ -16,17 +16,25 @@ FIELD = re.compile(r'^- \*\*([A-Za-z]+):\*\*[ \t]*(.*)$', re.MULTILINE)
 FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
 # The template's own markers: a value that is wholly <...>, or the #PR and YYYY-MM-DD stand-ins.
 PLACEHOLDER = re.compile(r'^<[^>]*>\.?$|#PR\b|YYYY-MM-DD|\bTODO\b|\bTBD\b')
-WHERE = re.compile(r'^(test_command|ci:\S.*)$')
 CHANGED = re.compile(r'^- \*\*Changed:\*\*[ \t]*(.*)$', re.MULTILINE)
 
 
-def dated(change_ref):
-    """A value that names a change and a date and then gives a reason."""
-    return re.compile(rf'{change_ref}, \d{{4}}-\d{{2}}-\d{{2}}[,;:]?\s+\S')
+def record(value, change_ref):
+    """(change, date, reason) from "<change>, <date>, <reason>", or None when a part is missing or a placeholder.
+
+    The configured change_ref must match the whole change; the reason must be real text, not a template marker.
+    """
+    found = re.match(rf'((?:{change_ref})), (\d{{4}}-\d{{2}}-\d{{2}})(?:[,;:][ \t]*|[ \t]+)(.*)$', value.strip())
+    if not found:
+        return None
+    reason = found[3].strip()
+    if not reason or PLACEHOLDER.search(reason) or PLACEHOLDER.search(found[1]):
+        return None
+    return found[1], found[2], reason
 
 
 def valid_changes(body, change_ref):
-    return [value for value in CHANGED.findall(body) if not PLACEHOLDER.search(value) and dated(change_ref).match(value)]
+    return [value for value in CHANGED.findall(body) if record(value, change_ref)]
 
 
 def without_fences(text):
@@ -68,7 +76,7 @@ def parse(text):
 
 
 def complete(fields, body, retired, change_ref):
-    ref_and_date = re.compile(rf'{change_ref}, \d{{4}}-\d{{2}}-\d{{2}}')
+    ref_and_date = re.compile(rf'(?:{change_ref}), \d{{4}}-\d{{2}}-\d{{2}}(?![\d])')
     filled = {}
     for name in FIELDS + (('Retired',) if retired else ()):
         value = fields.get(name, '').strip()
@@ -81,7 +89,7 @@ def complete(fields, body, retired, change_ref):
     for name in ('Added', 'Retired'):
         if name in filled and not ref_and_date.match(filled[name]):
             yield f'{name} starts with the change and the date, e.g. "#12, 2026-01-31" or "local-adopt-guards, 2026-01-31"'
-    if 'Retired' in filled and ref_and_date.match(filled['Retired']) and not dated(change_ref).match(filled['Retired']):
+    if 'Retired' in filled and ref_and_date.match(filled['Retired']) and not record(filled['Retired'], change_ref):
         yield 'Retired gives the reason after the change and date'
     valid = valid_changes(body, change_ref)
     for value in CHANGED.findall(body):
@@ -92,7 +100,7 @@ def complete(fields, body, retired, change_ref):
 def elsewhere(context, path):
     """Problems with config.enforced_elsewhere."""
     for rule_id, value in context.config.enforced_elsewhere.items():
-        if not (isinstance(value, tuple) and len(value) == 2 and WHERE.match(value[0])):
+        if not (isinstance(value, tuple) and len(value) == 2 and WHERE.fullmatch(value[0])):
             yield path, 1, f"{rule_id}: enforced_elsewhere takes ('test_command' or 'ci:<job>', file): fix guards/config.json"
             continue
         if value[0] == 'test_command' and not context.config.test_command:

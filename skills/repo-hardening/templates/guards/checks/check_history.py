@@ -65,9 +65,20 @@ class HistoryTest(unittest.TestCase):
     def test_changed_lines_name_the_change_date_and_reason(self):
         good = entry('a', Changed='#7, 2026-02-01, generated code moved.')
         self.assertEqual(self.found(history([good])), [])
-        bad = entry('a', Changed='<change>, <date>, <what and why>')
-        self.assertEqual(self.found(history([bad])), [
-            'a: each Changed line gives the change, the date and the reason, e.g. "#12, 2026-01-31, generated code moved"'])
+        self.assertEqual(self.found(history([entry('a', Changed='#7, 2026-02-01, kept List<String> keys.')])), [])
+        message = 'a: each Changed line gives the change, the date and the reason, e.g. "#12, 2026-01-31, generated code moved"'
+        for changed in ('<change>, <date>, <what and why>', 'local-change, 2026-12-18, <why>', '#7, 2026-02-01,', '#7'):
+            with self.subTest(changed=changed):
+                self.assertEqual(self.found(history([entry('a', Changed=changed)])), [message])
+
+    def test_a_custom_change_reference_still_needs_the_date_and_reason(self):
+        custom = r'local-[a-z]+|#[0-9]+'
+        self.assertEqual(self.found(history([entry('a', Added='local-x, 2026-01-02', Changed='local-adjust, 2026-02-01, why.')]),
+                                    change_ref=custom), [])
+        for changed in ('local-adjust', '#7', 'local-adjust, 2026-02-01'):
+            with self.subTest(changed=changed):
+                self.assertEqual(len(self.found(history([entry('a', Added='local-x, 2026-01-02', Changed=changed)]),
+                                                change_ref=custom)), 1)
 
     def test_a_retired_entry_needs_its_reason(self):
         text = history([entry('a')], [entry('old', retired='#9, 2026-02-03')])
@@ -91,6 +102,19 @@ class HistoryTest(unittest.TestCase):
         retired = history([entry('a')], [entry('b', retired='#9, 2026-02-03, superseded.')])
         self.assertEqual(self.found(retired, base_text=before), [])
         self.assertEqual(self.found(history([entry('a')]), base_text=before),
+                         ['b was deleted from the history: entries are never deleted; move it to Retired'])
+
+    def test_a_moved_history_is_compared_with_its_old_path(self):
+        before = history([entry('a'), entry('b')])
+        repository = Repository({'guards/HISTORY.md': before, 'guards/config.json': '{"test_command": []}'})
+        self.addCleanup(repository.close)
+        base = repository.commit()
+        (repository.root / 'docs').mkdir()
+        repository.git('mv', 'guards/HISTORY.md', 'docs/GUARDS.md')
+        repository.write({'docs/GUARDS.md': history([entry('a')]),
+                          'guards/config.json': '{"test_command": [], "history": "docs/GUARDS.md"}'})
+        context = repository.context(base, {'a': 'code'}, history='docs/GUARDS.md')
+        self.assertEqual(sorted(m for _, _, m in breaches(RULE, context)),
                          ['b was deleted from the history: entries are never deleted; move it to Retired'])
 
     def test_a_base_with_crlf_line_ends_is_still_compared(self):

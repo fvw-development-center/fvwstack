@@ -39,77 +39,86 @@ def _blank(match):
     return re.sub(r'[^\n]', ' ', match[0])
 
 
-def _code_blocks(text):
-    """Each line as (number, line without quote markers or None inside code, quote depth)."""
-    fence, comment = None, False
+HEADING_LINE = re.compile(r'^ {0,3}#{1,6}(?:\s|$)')
+BLOCK_START = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s|^ {0,3}#{1,6}(?:\s|$)|^\s*\|')
+
+
+def _without_comments(text, comment):
+    """(text with HTML comments blanked, whether a comment is still open at its end)."""
+    kept, rest = '', text
+    while rest:
+        if comment:
+            end = rest.find('-->')
+            if end < 0:
+                kept, rest = kept + re.sub(r'[^\n]', ' ', rest), ''
+            else:
+                kept += re.sub(r'[^\n]', ' ', rest[:end + 3])
+                rest, comment = rest[end + 3:], False
+        else:
+            start = rest.find('<!--')
+            if start < 0:
+                kept, rest = kept + rest, ''
+            else:
+                kept += rest[:start] + '    '
+                rest, comment = rest[start + 4:], True
+    return kept, comment
+
+
+def prose(text):
+    """(line number, line) outside code blocks and HTML comments, with code spans blanked.
+
+    Lines are grouped into inline blocks: a paragraph ends at a blank line, a list item, a table row,
+    a change of quote depth or a code block, and a heading is a block of its own. Code spans are
+    blanked over the whole block first, so a <!-- inside inline code (even across lines) is text;
+    comments are then removed, and may run on across blocks. Inside an open comment, fences and
+    indented lines are comment text, not code.
+    """
+    paragraph, state = [], {'comment': False}
+
+    def flush():
+        joined = CODE_SPAN.sub(_blank, '\n'.join(line for _, line in paragraph))
+        joined, state['comment'] = _without_comments(joined, state['comment'])
+        for (number, _), line in zip(paragraph, joined.split('\n')):
+            if line.strip():
+                yield number, line
+        paragraph.clear()
+
+    fence, depth = None, 0
     previous_blank, in_indented, in_list = True, False, False
     for number, raw in enumerate(text.split('\n'), 1):
         quote = QUOTE.match(raw)
-        depth = quote[0].count('>') if quote else 0
+        quote_depth = quote[0].count('>') if quote else 0
         line = raw[quote.end():] if quote else raw
         if fence:
             closing = FENCE.match(line)
             if closing and closing[1][0] == fence[0] and len(closing[1]) >= len(fence) and not closing[2].strip():
                 fence = None
-            yield number, None, depth
             continue
-        opening = FENCE.match(line)
-        if opening and not comment and not (opening[1][0] == '`' and '`' in opening[2]):
-            fence = opening[1]
-            yield number, None, depth
-            continue
-        kept, rest = '', line
-        while rest:
-            if comment:
-                end = rest.find('-->')
-                if end < 0:
-                    kept += ' ' * len(rest)
-                    rest = ''
-                else:
-                    kept += ' ' * (end + 3)
-                    rest, comment = rest[end + 3:], False
-            else:
-                start = CODE_SPAN.sub(_blank, rest).find('<!--')  # an opener inside inline code is text
-                if start < 0:
-                    kept, rest = kept + rest, ''
-                else:
-                    kept += rest[:start] + '    '
-                    rest, comment = rest[start + 4:], True
-        line = kept
         blank = not line.strip()
+        if blank or quote_depth != depth or BLOCK_START.match(line):
+            yield from flush()
+        depth = quote_depth
+        opening = FENCE.match(line)
+        if opening and not (opening[1][0] == '`' and '`' in opening[2]):
+            yield from flush()
+            if not state['comment']:
+                fence = opening[1]
+                previous_blank = in_indented = False
+                continue
         indented = line.startswith(('    ', '\t'))
-        in_indented = indented and not blank and (in_indented or (previous_blank and not in_list))
+        in_indented = (indented and not blank and not state['comment']
+                       and (in_indented or (previous_blank and not in_list)))
         if LIST_ITEM.match(line):
             in_list = True
         elif not blank and not indented:
             in_list = False
         previous_blank = blank
-        yield number, None if in_indented else line, depth
-
-
-BLOCK_START = re.compile(r'^\s*(?:[-*+]|\d+[.)])\s|^ {0,3}#{1,6}\s|^\s*\|')
-
-
-def prose(text):
-    """(line number, line) outside code and comments, with code spans blanked, block by block.
-
-    A code span never crosses a blank line, a list item, a heading, a table row or a change of quote depth.
-    """
-    paragraph = []
-
-    def flush():
-        joined = CODE_SPAN.sub(_blank, '\n'.join(line for _, line in paragraph))
-        for (number, _), line in zip(paragraph, joined.split('\n')):
-            yield number, line
-        paragraph.clear()
-
-    depth = 0
-    for number, line, quote in _code_blocks(text):
-        if line is None or not line.strip() or quote != depth or BLOCK_START.match(line):
-            yield from flush()
-        depth = quote
-        if line is not None and line.strip():
+        if in_indented:
+            continue
+        if not blank:
             paragraph.append((number, line))
+        if HEADING_LINE.match(line):
+            yield from flush()
     yield from flush()
 
 

@@ -3,7 +3,7 @@
 Importing this module removes every inherited GIT_* variable (GIT_DIR, GIT_INDEX_FILE, injected
 -c settings...) and the user's global and system Git configuration from this process, so no check
 can touch the repository that runs it, and global ignores or hooks cannot change a result. The
-checks use the kit's default Config (rules/options.py), never the adopter's guards/config.py.
+checks use the kit's default Config (rules/options.py), never the adopter's guards/config.json.
 """
 import atexit
 import os

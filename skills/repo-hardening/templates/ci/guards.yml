@@ -49,7 +49,8 @@ jobs:
           SCOPE: ${{ matrix.scope }}
         run: |
           if [ "$EVENT" = pull_request ]; then
-            # A pull request always compares with its base; an unreadable base fails the job (exit 2).
+            # A pull request always compares with its base; a missing or unreadable base fails the job.
+            if [ -z "$BASE" ]; then echo "::error::the pull request has no base revision"; exit 2; fi
             python3 guards/run.py $SCOPE --base "$BASE"
           elif [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             python3 guards/run.py $SCOPE --base "$BASE"

@@ -51,6 +51,13 @@ class LinksTest(unittest.TestCase):
         ))
         self.assertEqual(self.found(readme), [])
 
+    def test_a_comment_opener_in_code_hides_nothing(self):
+        readme = '\n'.join(('Opener `<!--`.', '', 'A span `foo', '<!-- bar` ends.', '', '    <!-- indented code', '',
+                             '# A `stray heading', 'Then [gone](missing-8.md) and `a span`.', '', '## Later'))
+        self.assertEqual(self.found(readme), [(9, 'link to missing-8.md, which does not exist: fix or remove it')])
+        self.assertEqual(self.found('[ok](#later)\n\n' + readme),  # the heading after them still counts
+                         [(11, 'link to missing-8.md, which does not exist: fix or remove it')])
+
     def test_broken_links_are_refused(self):
         readme = '\n'.join((
             '[a](gone.md "Title")',

@@ -27,6 +27,12 @@ class FileSizeTest(unittest.TestCase):
                                 'notes.txt': lines(50)})
         self.assertEqual(self.paths(repository), ['app/main.go', 'web/view.tsx'])
 
+    def test_extensions_written_without_a_dot_still_count(self):
+        from rules.options import parse
+        repository = self.repo({'large.ts': lines(11)})
+        extensions = parse('{"size_extensions": ["ts"]}')[0].size_extensions
+        self.assertEqual(self.paths(repository, size_extensions=extensions), ['large.ts'])
+
     def test_ignored_and_excluded_files_are_not_read(self):
         repository = self.repo({'.gitignore': 'out/\n', 'out/gen.py': lines(99), 'vendor/lib.js': lines(99),
                                 'build/real.py': lines(11)})
@@ -60,8 +66,8 @@ class FileSizeTest(unittest.TestCase):
             '(a renamed large file is split, not carried over)'])
 
     def test_a_moved_baseline_is_compared_with_its_old_path(self):
-        repository = self.repo({'big.py': lines(12), 'guards/config.json': '{"size_baseline": "guards/size-baseline.json"}'},
-                               {'big.py': 12})
+        # The shipped config.json does not set size_baseline: the base location is the default.
+        repository = self.repo({'big.py': lines(12), 'guards/config.json': '{"test_command": []}'}, {'big.py': 12})
         base = repository.commit()
         repository.git('mv', 'guards/size-baseline.json', 'guards/sizes.json')
         repository.write({'big.py': lines(13), 'guards/sizes.json': json.dumps({'big.py': 13}),

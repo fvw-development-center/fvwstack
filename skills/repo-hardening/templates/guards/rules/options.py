@@ -6,6 +6,7 @@ code, so the kit's own checks never depend on what the adopter sets.
 """
 from dataclasses import dataclass, field, fields
 import json
+import re
 from typing import Mapping, Optional, Tuple
 
 CONFIG_FILE = 'guards/config.json'
@@ -20,6 +21,9 @@ SCOPES = ('code', 'tests', 'docs', 'repo', 'runtime')
 # How a history entry names a change: a GitHub PR (#12), a GitLab merge request (!12), a commit,
 # a tracker id (ABC-12), or local-<name> where there is no hosting or no PR yet.
 CHANGE_REF = r'(?:#\d+|!\d+|[0-9a-f]{7,40}|[A-Z][A-Z0-9]+-\d+|local-[A-Za-z0-9][\w.-]*)'
+# Where a rule recorded in enforced_elsewhere runs: the product tests, or a named CI job.
+WHERE = re.compile(r'test_command|ci:\S.*')
+EXTENSION = re.compile(r'\.[A-Za-z0-9_+-]+')
 
 
 @dataclass(frozen=True)
@@ -61,7 +65,12 @@ def parse(text, where=CONFIG_FILE):
         elif key == 'exclude':
             out[key] = tuple(_strings(value, name))
         elif key == 'size_extensions':
-            out[key] = frozenset(item.lower() for item in _strings(value, name))
+            suffixes = frozenset(item if item.startswith('.') else '.' + item
+                                 for item in (raw.lower() for raw in _strings(value, name)))
+            bad = sorted(item for item in suffixes if not EXTENSION.fullmatch(item))
+            if bad:
+                raise ValueError(f"{name}: {', '.join(bad)} is not a file extension like \".ts\"")
+            out[key] = suffixes
         elif key == 'size_limit':
             if type(value) is not int or value < 1:
                 raise ValueError(f'{name} must be a positive integer')
@@ -69,9 +78,20 @@ def parse(text, where=CONFIG_FILE):
         elif key == 'enforced_elsewhere':
             if not isinstance(value, dict):
                 raise ValueError(f'{name} must map rule ids to [where it runs, file]')
-            out[key] = {rule_id: tuple(_strings(pair, f'{name}.{rule_id}')) for rule_id, pair in value.items()}
+            pairs = {}
+            for rule_id, pair in value.items():
+                pair = _strings(pair, f'{name}.{rule_id}')
+                if len(pair) != 2 or not WHERE.fullmatch(pair[0]):
+                    raise ValueError(f'{name}.{rule_id} must be ["test_command" or "ci:<job name>", "file that names the rule"]')
+                pairs[rule_id] = tuple(pair)
+            out[key] = pairs
         else:
             if not isinstance(value, str) or not value:
                 raise ValueError(f'{name} must be a non-empty string')
+            if key == 'change_ref':
+                try:
+                    re.compile(value)
+                except re.error as error:
+                    raise ValueError(f'{name} is not a valid regular expression: {error}')
             out[key] = value
     return Config(**out), frozenset(out)

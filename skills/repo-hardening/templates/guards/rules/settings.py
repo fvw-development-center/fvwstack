@@ -29,7 +29,7 @@ def loosened(before, now):
             yield rule_id, f'{rule_id} left enforced_elsewhere'
         elif now.enforced_elsewhere[rule_id] != where:
             yield rule_id, f'{rule_id} moved from {where[0]} to {now.enforced_elsewhere[rule_id][0]}'
-    if tuple(now.test_command or ()) != tuple(before.test_command or ()):
+    if now.test_command != before.test_command:  # null (not set up) and [] (no product tests) differ too
         yield 'guard-config', 'test_command changed (runtime rules and the product tests run through it)'
 
 

@@ -87,11 +87,10 @@ def base_config(context):
 
 
 def base_path(context, name):
-    """Where a data file was at the base: the base's setting when it set one, else the current one."""
+    """Where a data file was at the base: the base settings' value (its default when unset there), or
+    the kit default when the base has no settings file. Never the current value, so a move cannot hide."""
     before = base_config(context)
-    if before is not None and name in before[1]:
-        return getattr(before[0], name)
-    return getattr(context.config, name)
+    return getattr(before[0] if before is not None else Config(), name)
 
 
 def verify_base(root, base):

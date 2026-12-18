@@ -51,7 +51,9 @@ def main(argv=None):
         config, _ = parse(read(ROOT / CONFIG_FILE)) if (ROOT / CONFIG_FILE).is_file() else (None, None)
         if config is None:
             raise GuardError(f'{CONFIG_FILE} is missing: copy it from the kit and set it up')
-        if args.base:
+        if args.base is not None:
+            if not args.base.strip():
+                raise GuardError('--base is empty: pass a revision, or leave --base out to check without a base')
             verify_base(ROOT, args.base)
         context = Context(ROOT, args.base, config, {rule.id: rule.scope for rule in registry()})
         breaches = check(context)

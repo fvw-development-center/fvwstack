@@ -157,6 +157,10 @@ class AdoptionTest(unittest.TestCase):
         result = self.run_kit(self.adopt(), '--base', 'no-such-revision')
         self.assertEqual(result.returncode, 2)
         self.assertIn('is not available', result.stderr)
+        for empty in ('', ' '):
+            result = self.run_kit(self.adopt(), '--base', empty)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('--base is empty', result.stderr)
 
 
 class IsolationTest(unittest.TestCase):

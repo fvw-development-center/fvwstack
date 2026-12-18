@@ -52,15 +52,22 @@ class GuardConfigTest(unittest.TestCase):
                                     history([entry('file-size')]), base=base),
                          ['no-debug moved from test_command to ci:lint' + NEEDS.format('no-debug')])
 
+    def test_unset_and_empty_test_commands_differ(self):
+        self.assertEqual(self.found(dict(test_command=()), history([entry('file-size')]), base=dict(BASE, test_command=None)),
+                         ['test_command changed (runtime rules and the product tests run through it)'
+                          + NEEDS.format('guard-config')])
+
     def test_settings_the_base_did_not_set_are_compared_with_the_defaults(self):
         self.assertEqual(self.found(dict(size_limit=600, size_extensions=parse('{}')[0].size_extensions, change_ref=parse('{}')[0].change_ref),
                                     history([entry('file-size')]), base={'test_command': []}),
                          ['size_limit rose from 500 to 600' + NEEDS.format('file-size')])
 
-    def test_base_settings_that_are_not_data_are_reported_not_run(self):
-        found = self.found({}, history([entry('file-size')]), base='import os  # code, not data')
-        self.assertEqual(len(found), 1)
-        self.assertTrue(found[0].startswith('cannot read the base settings: guards/config.json at '))
+    def test_base_settings_that_are_not_data_or_are_malformed_are_reported_not_run(self):
+        for base in ('import os  # code, not data', json.dumps(dict(BASE, enforced_elsewhere={'no-debug': []}))):
+            with self.subTest(base=base):
+                found = self.found({}, history([entry('file-size')]), base=base)
+                self.assertEqual(len(found), 1)
+                self.assertTrue(found[0].startswith('cannot read the base settings: guards/config.json at '))
 
     def test_nothing_is_compared_when_the_base_has_no_settings(self):
         self.assertEqual(self.found(dict(size_limit=5000), history([entry('file-size')]), base=None), [])
@@ -71,7 +78,11 @@ class SettingsFileTest(unittest.TestCase):
         config, keys = parse('{"_about": "x", "test_command": ["npm", "test"], "size_extensions": [".TS"]}')
         self.assertEqual((config.test_command, config.size_extensions, config.size_limit, keys),
                          (('npm', 'test'), frozenset({'.ts'}), 500, frozenset({'test_command', 'size_extensions'})))
-        for bad in ('[]', '{"size_limit": "500"}', '{"exclude": "vendor/"}', '{"colour": 1}', '{"test_command": [""]}'):
+        self.assertEqual(parse('{"size_extensions": ["ts", ".Go"]}')[0].size_extensions, frozenset({'.ts', '.go'}))
+        for bad in ('[]', '{"size_limit": "500"}', '{"exclude": "vendor/"}', '{"colour": 1}', '{"test_command": [""]}',
+                    '{"change_ref": "local-["}', '{"size_extensions": ["src/*.ts"]}',
+                    '{"enforced_elsewhere": {"no-debug": []}}', '{"enforced_elsewhere": {"no-debug": ["hook", "a.ts"]}}',
+                    '{"enforced_elsewhere": {"no-debug": ["test_command", "a.ts", "b.ts"]}}'):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse(bad)
 
