@@ -84,6 +84,32 @@ class GuardConfigTest(unittest.TestCase):
                            base=dict(BASE, change_ref=wide))
         self.assertNotIn('size_limit rose from 500 to 5000' + NEEDS.format('file-size'), found)
 
+    def test_layout_skills_generated_and_pattern_loosenings_need_records(self):
+        pattern = {'id': 'no-sleep', 'scope': 'tests', 'pattern': 'sleep', 'files': ['tests/**'], 'message': 'wait'}
+        base = dict(BASE, layout={'.': ['src/'], 'docs': ['*.md']}, skill_harnesses=['.claude/skills', '.omp/skills'],
+                    generated={'api.json': ['make', 'api'], 'b.json': ['make', 'b']}, patterns=[pattern])
+        now = parse(json.dumps(dict(base, layout={'.': ['src/', 'scripts/']}, skill_harnesses=['.claude/skills'],
+                                    skills_folder='skills', generated={'api.json': ['cat', 'api.json']},
+                                    patterns=[dict(pattern, owners=['tests/**'])])))[0]
+        found = self.found(dict(layout=now.layout, skill_harnesses=now.skill_harnesses, skills_folder=now.skills_folder,
+                                generated=now.generated, patterns=now.patterns), history([entry('file-size')]), base=base)
+        self.assertEqual([message.split(': loosening')[0] for message in found], [
+            'generated dropped b.json', 'layout no longer restricts docs/', 'layout now allows scripts/ in ./',
+            'pattern no-sleep changed its pattern, files or owners', 'skill_harnesses dropped .omp/skills',
+            'skills_folder changed', 'the command that generates api.json changed'])
+        removed = parse(json.dumps(dict(base, patterns=[])))[0]
+        found = self.found(dict(layout=removed.layout, skill_harnesses=removed.skill_harnesses,
+                                generated=removed.generated), history([entry('file-size')]), base=base)
+        self.assertEqual(found, ['pattern no-sleep was removed' + NEEDS.format('no-sleep')])
+
+    def test_tightening_layout_skills_generated_and_patterns_needs_no_record(self):
+        base = dict(BASE, layout={'.': ['src/', 'scripts/']})
+        pattern = parse(json.dumps({'patterns': [{'id': 'no-sleep', 'scope': 'tests', 'pattern': 'sleep',
+                                                  'files': ['tests/**'], 'message': 'wait, reworded'}]}))[0].patterns
+        self.assertEqual(self.found(dict(layout={'': ('src/',), 'docs': ('*.md',)}, skill_harnesses=('.claude/skills',),
+                                         generated={'api.json': ('make', 'api')}, patterns=pattern),
+                                    history([entry('file-size')]), base=base), [])
+
     def test_test_command_and_enforcement_location_changes_need_records(self):
         self.assertEqual(self.found(dict(test_command=('true',)), history([entry('file-size')])),
                          ['test_command changed (runtime rules and the product tests run through it)'

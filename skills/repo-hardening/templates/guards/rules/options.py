@@ -26,6 +26,20 @@ WHERE = re.compile(r'test_command|ci:\S.*')
 EXTENSION = re.compile(r'\.[A-Za-z0-9_+-]+')
 
 
+RULE_ID = re.compile(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)*')
+
+
+@dataclass(frozen=True)
+class Pattern:
+    """A text pattern allowed only in its owners: each one is a rule of its own, with its own history entry."""
+    id: str
+    scope: str
+    pattern: str
+    files: Tuple[str, ...]  # globs for the files it applies to, e.g. "tests/**/*.py"
+    message: str  # what to do instead
+    owners: Tuple[str, ...] = ()  # globs for the files allowed to contain it
+
+
 @dataclass(frozen=True)
 class Config:
     test_command: Optional[Tuple[str, ...]] = None
@@ -36,6 +50,11 @@ class Config:
     history: str = 'guards/HISTORY.md'
     change_ref: str = CHANGE_REF
     enforced_elsewhere: Mapping[str, Tuple[str, str]] = field(default_factory=dict)
+    layout: Mapping[str, Tuple[str, ...]] = field(default_factory=dict)  # folder -> allowed entry names
+    skills_folder: str = '.agent/skills'
+    skill_harnesses: Tuple[str, ...] = ()  # e.g. .claude/skills: each must link every skill
+    generated: Mapping[str, Tuple[str, ...]] = field(default_factory=dict)  # file -> argv that prints it
+    patterns: Tuple[Pattern, ...] = ()
 
 
 def _strings(value, name):
@@ -85,9 +104,21 @@ def parse(text, where=CONFIG_FILE):
                     raise ValueError(f'{name}.{rule_id} must be ["test_command" or "ci:<job name>", "file that names the rule"]')
                 pairs[rule_id] = tuple(pair)
             out[key] = pairs
+        elif key == 'layout':
+            out[key] = _layout(value, name)
+        elif key == 'skill_harnesses':
+            out[key] = tuple(_path(item, name) for item in _strings(value, name))
+        elif key == 'generated':
+            if not isinstance(value, dict):
+                raise ValueError(f'{name} must map a file to the command that prints it, e.g. {{"api.json": ["make", "api"]}}')
+            out[key] = {_path(rel, name): tuple(_strings(argv, f'{name}.{rel}')) for rel, argv in value.items()}
+        elif key == 'patterns':
+            out[key] = _patterns(value, name)
         else:
             if not isinstance(value, str) or not value:
                 raise ValueError(f'{name} must be a non-empty string')
+            if key == 'skills_folder':
+                value = _path(value, name)
             if key == 'change_ref':
                 try:
                     re.compile(value)
@@ -95,3 +126,64 @@ def parse(text, where=CONFIG_FILE):
                     raise ValueError(f'{name} is not a valid regular expression: {error}')
             out[key] = value
     return Config(**out), frozenset(out)
+
+
+def _path(value, name):
+    """A path relative to the repository root, with forward slashes; '' is the root itself."""
+    if not isinstance(value, str):
+        raise ValueError(f'{name}: {value!r} must be a path')
+    rel = value.replace('\\', '/').strip('/')
+    while rel.startswith('./'):
+        rel = rel[2:]
+    if rel == '.':
+        rel = ''
+    if value.startswith(('/', '\\')) or re.match(r'[A-Za-z]:', value) or '..' in rel.split('/'):
+        raise ValueError(f'{name}: {value!r} must be a path inside the repository, relative to its root')
+    return rel
+
+
+def _layout(value, name):
+    if not isinstance(value, dict):
+        raise ValueError(f'{name} must map a folder to the entry names allowed in it, e.g. {{".": ["src/", "README.md"]}}')
+    out = {}
+    for folder, allowed in value.items():
+        rel = _path(folder, name)
+        for entry in _strings(allowed, f'{name}.{folder}'):
+            if '/' in entry.rstrip('/') or entry in ('/', '.', '..'):
+                raise ValueError(f'{name}.{folder}: {entry!r} must be one entry name or glob, with "/" at the end for a folder')
+        if rel in out:
+            raise ValueError(f'{name}: {folder!r} is listed twice')
+        out[rel] = tuple(allowed)
+    return out
+
+
+def _patterns(value, name):
+    if not isinstance(value, list):
+        raise ValueError(f'{name} must be a list of patterns')
+    out, seen = [], set()
+    for index, item in enumerate(value):
+        where = f'{name}[{index}]'
+        if not isinstance(item, dict):
+            raise ValueError(f'{where} must be an object')
+        extra = sorted(set(item) - {'id', 'scope', 'pattern', 'files', 'owners', 'message'} - {k for k in item if k.startswith('_')})
+        if extra:
+            raise ValueError(f"{where}: unknown key(s) {', '.join(extra)}")
+        rule_id = item.get('id')
+        if not isinstance(rule_id, str) or not RULE_ID.fullmatch(rule_id) or rule_id in seen:
+            raise ValueError(f'{where}: id must be a new lowercase rule id like "no-sleep-in-tests"')
+        seen.add(rule_id)
+        if item.get('scope') not in SCOPES:
+            raise ValueError(f"{where}: scope must be one of {', '.join(SCOPES)}")
+        for key in ('pattern', 'message'):
+            if not isinstance(item.get(key), str) or not item[key].strip():
+                raise ValueError(f'{where}: {key} must be a non-empty string')
+        try:
+            re.compile(item['pattern'])
+        except re.error as error:
+            raise ValueError(f'{where}: pattern is not a valid regular expression: {error}')
+        files = tuple(_strings(item.get('files'), f'{where}.files'))
+        if not files:
+            raise ValueError(f'{where}.files must list at least one glob, e.g. "tests/**/*.py"')
+        owners = tuple(_strings(item.get('owners', []) or [], f'{where}.owners')) if item.get('owners') else ()
+        out.append(Pattern(rule_id, item['scope'], item['pattern'], files, item['message'].strip(), owners))
+    return tuple(out)

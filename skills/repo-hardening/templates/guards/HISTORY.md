@@ -6,6 +6,8 @@ The `guard-history` rule refuses a rule without a complete entry, an entry witho
 
 A change is named by its PR (`#12`), merge request (`!12`), commit, tracker id (`OPS-12`), or `local-<name>` where there is no hosting or the PR does not exist yet.
 
+Each pattern in `patterns` in `guards/config.json` is a rule of its own and needs its own entry here, with the scope the pattern declares; removing a pattern moves its entry to Retired.
+
 The kit's own entries below ship with placeholders, and the runner refuses them until you fill them in: the change that adopts the kit, the date, and what made each rule worth having in this repository. To leave out a rule, remove it from `guards/rules/__init__.py`, delete its module and its check in `guards/checks/`, and record it under Retired, in the same change. `guard-history` is always kept.
 
 ## Active
@@ -23,6 +25,27 @@ The kit's own entries below ship with placeholders, and the runner refuses them 
 - **Prevents:** documentation that sends agents to files or sections that moved or never existed.
 - **Incident:** <the broken link and who followed it>
 - **Comply:** fix the link or its anchor, or remove the link if the target is gone. Links to other sites use a full URL; links never point at ignored or outside files.
+
+### layout
+- **Scope:** repo
+- **Added:** #PR, YYYY-MM-DD
+- **Prevents:** files dropped wherever was convenient, until nobody (agent or person) can tell where a thing belongs.
+- **Incident:** <the misplaced files, and the layout this repository settled on>
+- **Comply:** put the file where `layout` in `guards/config.json` allows it. A new kind of thing gets its place in the layout, with a Changed line here, in the same change.
+
+### agent-skills-discoverable
+- **Scope:** repo
+- **Added:** #PR, YYYY-MM-DD
+- **Prevents:** skills that one harness sees and another does not, skills without a name or description, and stale links.
+- **Incident:** <the skill an agent never saw, or the copy that drifted>
+- **Comply:** put each skill in its own folder in the skills folder (default `.agent/skills/`) with a SKILL.md whose front matter gives `name:` (the folder name) and `description:`, and link it into each harness folder in `skill_harnesses`, e.g. `ln -s ../../.agent/skills/<name> .claude/skills/<name>`.
+
+### generated-files-current
+- **Scope:** code
+- **Added:** #PR, YYYY-MM-DD
+- **Prevents:** generated files edited by hand, or left behind when their source changed.
+- **Incident:** <the hand-edited or stale generated file, and what read it>
+- **Comply:** change the source, rerun the command `generated` in `guards/config.json` gives for the file, and commit both. Never edit a generated file by hand.
 
 ### guard-history
 - **Scope:** repo

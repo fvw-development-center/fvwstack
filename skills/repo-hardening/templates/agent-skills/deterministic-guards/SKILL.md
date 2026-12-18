@@ -16,7 +16,7 @@ Every rule, why it exists and how to comply is in [guards/HISTORY.md](../../../g
 ## When a guard refuses your change
 
 1. Read the rule's entry in `guards/HISTORY.md`: what it prevents and how to comply.
-2. Fix the change so it complies. Do not delete, loosen, skip or bypass a rule, raise its baseline, widen its configuration (`guards/config.json`), or move code somewhere the rule does not look.
+2. Fix the change so it complies. A generated file is fixed by rerunning its generator, never by hand. Do not delete, loosen, skip or bypass a rule, raise its baseline, widen its configuration (`guards/config.json`), or move code somewhere the rule does not look.
 3. If the rule is wrong, say so and stop. Changing a rule is its own reviewed change, with its history entry updated, never a side effect of the change it blocked.
 
 Before you hand off, run the full command, not only the fast one.
@@ -37,7 +37,7 @@ Anything that needs judgment (whether a design is right, who may decide, whether
 
 1. **Choose where it runs.**
    - A rule about one language's code (imports, calls, syntax) goes in that language's linter or analyzer when it can express the rule exactly. {{This repository's linters and how they are run.}} Wrap the tool with `command_rule` in `guards/rules/` so its findings come back through the guard command, or, if it runs as its own required CI job, name it in `enforced_elsewhere`.
-   - A rule about the repository (layout, file size, docs, configuration, generated files) goes in `guards/rules/` as a `Rule(id, scope, forbids, check)` whose check yields `(path, line, message)`, registered in `guards/rules/__init__.py`.
+   - A rule about the repository first tries the kit's configurable rules in `guards/config.json`: `layout` for where things go, `generated` for a file a command produces, `skill_harnesses` for skill links, or a new entry in `patterns` for text allowed only in the files that own it (each pattern is a rule with its own id and history entry). Otherwise it goes in `guards/rules/` as a `Rule(id, scope, forbids, check)` whose check yields `(path, line, message)`, registered in `guards/rules/__init__.py`.
    - A rule about what tests do while they run (start processes, call the network, sleep) goes in the test framework's per-test hooks, with a counter that fails the test and an explicit way to declare a budget, named in `enforced_elsewhere` as `('test_command', <hook file>)`.
 2. **Prove it** through the path that enforces it: a check in `guards/checks/` for kit rules, or a fixture the linter or hook must refuse. Show one breach it catches and one near miss it accepts.
 3. **Run it on the repository.** Fix every existing breach in the same change, or declare each legitimate exception with its reason. If there are too many to fix now, use a ratchet: a committed baseline of today's breaches, keyed by what each one is (a path, an import pair), that only shrinks and that CI compares with the PR base. Never merge a rule the repository breaks.

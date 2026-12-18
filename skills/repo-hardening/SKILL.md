@@ -54,14 +54,18 @@ Needs: nothing. Done when one command runs the checks in a time the team accepts
 
 Needs: a command that runs (it can come before CI and before the suite is fast; one cheap guard early is fine). Done when: the guard command enforces the first rules, each with a complete history entry and a check that proves it; the guard skill is installed with no `{{` left, its commands run from the root, and each harness the team uses lists it; and CI compares ratchets with the PR base, or that gate is reported as pending with step 1.
 
-The kit enforces four rules by default. `guards/HISTORY.md` holds each one's full entry: what it prevents and how to comply.
+The kit enforces seven rules by default, plus any pattern rules you declare. Four of them (`layout`, `agent-skills-discoverable`, `generated-files-current` and pattern rules) are driven by `guards/config.json` and restrict nothing until configured. `guards/HISTORY.md` holds each one's full entry: what it prevents and how to comply.
 
 | Rule | What it refuses | Drop it? |
 |---|---|---|
 | `file-size` | A source file over `size_limit` lines (500 by default) that is not in `guards/size-baseline.json`. Files already over the limit can only shrink, and with `--base` the baseline can only lose entries or go down. Any language counts, by file extension. | Yes, if large files are not a problem in the repository. |
 | `relative-links-resolve` | A relative Markdown link or `#section` anchor that points at nothing, or that leads outside the repository. | Yes, for example if the repository already runs a link checker; enforce links with it through `command_rule`. |
+| `layout` | An entry the layout does not allow directly in a configured folder: `layout` maps a folder (`.` for the root) to allowed names, as globs with `/` for folders. Tracked and untracked files and symlinks count; ignored and excluded paths do not. | Yes; with an empty `layout` it restricts nothing. |
+| `agent-skills-discoverable` | A skill in `skills_folder` (default `.agent/skills/`) without a SKILL.md whose front matter gives `name:` (the folder name) and `description:`; and, in each folder of `skill_harnesses` (such as `.claude/skills/`), a missing link to a skill, a copy instead of a link, or a stale or outside link. | Yes, if the repository has no skills for agents; keep it when it does. |
+| `generated-files-current` | A file listed in `generated` that differs from the output of its command (an argv run from the root, compared with LF line ends), is missing, or whose command fails. | Yes; with an empty `generated` it checks nothing. |
+| Pattern rules (`patterns`) | Text matching a regular expression in the files a pattern applies to, outside the files that own it. Each pattern has its own id, scope and history entry, for example no sleeping in tests, paths computed only by one helper, or old program paths after a move. Matching is lexical and line by line. | Each is declared by the repository, none ships. Prefer the language's linter when it has the rule. |
 | `guard-history` | A rule without a complete `guards/HISTORY.md` entry, an entry nothing enforces, or a scope that differs from the registered one. With `--base`, also a deleted entry or an edited or deleted `Changed:` line. | No, always kept. |
-| `guard-config` | With `--base`, loosening `guards/config.json` without a new `Changed:` line in the affected rule's entry. That covers a higher limit, a new exclusion, a dropped extension, a moved data file, or any change to `test_command` or to where an external rule runs. | No, always kept. |
+| `guard-config` | With `--base`, loosening `guards/config.json` without a new `Changed:` line in the affected rule's entry. That covers a higher limit, a new exclusion, a dropped extension, a moved data file, any change to `test_command` or to where an external rule runs, a layout that allows more, a dropped skill harness, a generated file dropped or given another command, and a pattern removed or changed. | No, always kept. |
 
 `python3 guards/run.py` runs these rules, then the kit's own checks (`guards/checks/`), then the repository's tests (`test_command`). `--guards` runs only the rules; `--checks` runs the rules and the kit's checks. Rules run by another tool are listed in `enforced_elsewhere` and reported as configured, not verified.
 
@@ -80,7 +84,8 @@ Needs: guards (to hold the layout) and the path inventory from step 0. Done when
 - Decide where each kind of thing lives: code, shipped resources, tests, guards, docs for people, and skills for agents working on the repository.
 - Before moving anything, make every path consumer (packaging, installers and updaters, deploy and CI scripts, other repositories, installed clients) able to read the new layout, and release that first if old installations fetch from the default branch. Then move files with no behavior change, and land the layout guards in the same PR.
 - Exercise an upgrade from the old layout and a fresh checkout before merging.
-- Keep one canonical copy of each repository skill (for example `.agent/skills/`) linked into each harness's discovery folder, with a guard or check that the links resolve.
+- Write the placements into `layout` in `guards/config.json`, so the `layout` rule refuses a misplaced file. When the move renames paths that docs or scripts mention, add a pattern rule that refuses the old paths.
+- Keep one canonical copy of each repository skill (for example `.agent/skills/`) linked into each harness's discovery folder; `agent-skills-discoverable` with `skill_harnesses` set checks the links.
 
 ### 4. AGENTS.md as a router
 

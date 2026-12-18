@@ -29,6 +29,25 @@ Every rule has a history entry wherever it runs. Bring linter rules into the one
 
 The kit's static rules run before any test. Runtime rules run inside the target's tests, so the runner reaches them through `test_command`.
 
+## Repository rules the kit ships
+
+Beyond `file-size` and the links rule, the kit has three rules and one rule shape for repository-wide placements, all configured in `guards/config.json` and inert until then:
+
+- **`layout`**: the entries allowed directly in each listed folder. List the root first; add a folder when its contents have a fixed shape (`docs` holds only `*.md`, `bin` holds only programs). Symlinks and untracked files count, so a stray file is caught before it is committed.
+- **`agent-skills-discoverable`**: one canonical folder per skill with a valid SKILL.md, linked into every harness folder in `skill_harnesses`. Copies are refused, because they drift. Links need a checkout with symlinks enabled (on Windows, `core.symlinks=true` with developer mode).
+- **`generated-files-current`**: each generated file equals its generator's output. The command runs from the root without a shell, so put a pipeline in a script of the repository. Use it for API clients, schemas, CLI reference docs and vocabulary files that native code reads.
+- **Pattern rules**: `patterns` declares text allowed only in its owners. Each pattern is a rule with its own id, scope and history entry, so it carries its reason like any other rule. Typical uses: paths computed only by one helper (`__file__`, `import.meta.url`, `os.Executable`); no sleeping in tests; old program or folder paths refused after a move. Matching is lexical and line by line, so a mention in a comment counts; when the language's linter can express the rule, wrap the linter instead.
+
+## Recipes for rules that belong in the target's tools
+
+These come from repositories that grew past a few modules. They are language-specific, so build them with the target's own tools and record them in the history: wrap them with `command_rule`, or name them in `enforced_elsewhere`.
+
+- **Import boundaries.** Declare the layer order (for example model, then application, then adapters, then entry points) and refuse imports against it, and imports of another package's private names (a leading `_`, `internal/`, or non-exported members). Tools: import-linter (Python), dependency-cruiser or eslint-plugin-boundaries (JS/TS), Go's `internal/` packages with depguard, Rust visibility with `cargo-modules`, ArchUnit (JVM), NetArchTest (.NET). Every package must have a place in the order, or the rule cannot hold it.
+- **Side-effect boundaries.** Name the modules that may read or write files, run processes, ask the clock or parse stored records, and refuse those calls elsewhere: models stay pure, records are parsed by one repository module each, and thin entry points or native clients only map names and shapes. These are restricted imports and calls per path, in the same tools.
+- **What tests may do while they run.** Count, per test, what it starts: real processes of the program under test, installed external tools or the network, and expensive calls. Fail the test past zero (or past a budget) unless it declares why, with a reason from a fixed list (entry point, concurrency, crash injection). Counts give the same verdict on every machine, unlike timings. Build it in the framework's hooks (pytest fixtures, Jest or Vitest setup files, a Go helper with `t.Cleanup`, a JUnit 5 extension), with a PATH of stubs for external tools.
+- **Test structure.** Test modules never import each other; shared fixtures live in one support package; tests mirror the source packages they exercise, so a missing test is visible. The first is an import rule; the others fit `layout`.
+- **Registries name real code.** Where a table maps names to code (commands, routes, handlers, migrations, permission checks), check that every entry resolves and every public module is registered. This is a small check in the target's language, run by its tests or wrapped with `command_rule`.
+
 ## Prove each rule
 
 Show at least one breach the rule catches and one near miss it accepts, through the path that enforces it. Check kit rules in `guards/checks/check_*.py` against a throwaway Git repository (see `checks/support.py`, which also isolates the checks from the caller's Git state and the adopter's configuration); prove linter and hook rules with a fixture the real tool or hook must refuse. The runner runs the kit's checks on every full run, independently of `test_command`.

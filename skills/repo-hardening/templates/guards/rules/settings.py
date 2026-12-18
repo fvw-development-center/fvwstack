@@ -2,7 +2,9 @@
 
 Loosening means a higher size_limit, a new exclude prefix, a dropped size extension, a moved baseline
 or history file, a different change_ref, a rule removed from enforced_elsewhere or moved to another
-place, or any change to test_command (runtime rules and the product tests run through it). Each
+place, any change to test_command (runtime rules and the product tests run through it), a layout
+folder dropped or allowed more, a different skills_folder or a dropped skill harness, a generated
+file dropped or given another command, and a pattern removed or changed (other than its message). Each
 needs a new valid `- **Changed:** <change>, <date>, <what and why>` line in the affected rule's
 history entry. The base's settings are read as data, never run. A setting the base file did not
 set is compared with the kit's default. A moved data file is still compared with its old path by
@@ -29,6 +31,29 @@ def loosened(before, now):
             yield rule_id, f'{rule_id} left enforced_elsewhere'
         elif now.enforced_elsewhere[rule_id] != where:
             yield rule_id, f'{rule_id} moved from {where[0]} to {now.enforced_elsewhere[rule_id][0]}'
+    for folder, patterns in sorted(before.layout.items()):
+        shown = folder or '.'
+        if folder not in now.layout:
+            yield 'layout', f'layout no longer restricts {shown}/'
+        else:
+            for pattern in sorted(set(now.layout[folder]) - set(patterns)):
+                yield 'layout', f'layout now allows {pattern} in {shown}/'
+    if now.skills_folder != before.skills_folder:
+        yield 'agent-skills-discoverable', 'skills_folder changed'
+    for harness in sorted(set(before.skill_harnesses) - set(now.skill_harnesses)):
+        yield 'agent-skills-discoverable', f'skill_harnesses dropped {harness}'
+    for rel, argv in sorted(before.generated.items()):
+        if rel not in now.generated:
+            yield 'generated-files-current', f'generated dropped {rel}'
+        elif now.generated[rel] != argv:
+            yield 'generated-files-current', f'the command that generates {rel} changed'
+    current = {pattern.id: pattern for pattern in now.patterns}
+    for pattern in before.patterns:
+        if pattern.id not in current:
+            yield pattern.id, f'pattern {pattern.id} was removed'
+        elif (current[pattern.id].pattern, current[pattern.id].files, current[pattern.id].owners) != (
+                pattern.pattern, pattern.files, pattern.owners):
+            yield pattern.id, f'pattern {pattern.id} changed its pattern, files or owners'
     if now.test_command != before.test_command:  # null (not set up) and [] (no product tests) differ too
         yield 'guard-config', 'test_command changed (runtime rules and the product tests run through it)'
 
