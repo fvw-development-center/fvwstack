@@ -2,6 +2,7 @@
 // Page content cannot change these rules, and nor can an agent that only drives the browser.
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
 import { pathToFileURL } from 'node:url';
 
 const inHosts = (host, hosts) => hosts.some(name => host === name || host.endsWith('.' + name));
@@ -40,25 +41,83 @@ export function refusal({ url, method, headers = {}, postData = '' }, rules) {
   return verdict === 'allow' || ['GET', 'HEAD', 'OPTIONS'].includes(method) ? null : 'write';
 }
 
-// WebSockets and WebRTC's TCP connections are not requests, so Fetch never sees them. Send them, and anything on another
-// port, to a proxy that does not exist. WebRTC and WebTransport over UDP are refused by seccomp.json.
-const onlyPages = ports => 'data:application/x-ns-proxy-autoconfig;base64,' + Buffer.from(
-  `function FindProxyForURL(url) { return /^https?:\\/\\/[^\\/:]+(:(${['80', '443', ...ports].join('|')}))?\\//.test(url) ? 'DIRECT' : 'PROXY 127.0.0.1:9'; }`).toString('base64');
+// WebSockets and WebRTC's TCP connections are not requests, so Fetch never sees them. Chromium asks for a proxy for each:
+// a WebSocket is ws: or wss:, but WebRTC looks like https:. So https: goes through webOnly, which tells them apart, and
+// anything else but http: goes to a proxy that does not exist. WebRTC and WebTransport over UDP are refused by seccomp.json.
+const proxies = (ports, port) => 'data:application/x-ns-proxy-autoconfig;base64,' + Buffer.from(
+  `function FindProxyForURL(url) { var web = /^(https?):\\/\\/[^\\/:]+(:(${['80', '443', ...ports].join('|')}))?\\//.exec(url);
+    return !web ? 'PROXY 127.0.0.1:9' : web[1] === 'http' ? 'DIRECT' : 'PROXY 127.0.0.1:${port}'; }`).toString('base64');
+
+// Whether these bytes open a TLS connection that offers to speak HTTP; undefined while more bytes are needed.
+// Chromium always offers it for a page. WebRTC sends no TLS, or TLS without the offer, and a page cannot change that.
+export function opensWeb(bytes) {
+  if (!bytes.length) return;
+  if (bytes[0] !== 22) return false;
+  if (bytes.length < 5 || bytes.length < 5 + bytes.readUInt16BE(3)) return;
+  try {
+    const hello = bytes.subarray(5, 5 + bytes.readUInt16BE(3));
+    if (hello[0] !== 1) return false;
+    let at = 38; // type, length, version and random
+    at += 1 + hello.readUInt8(at);
+    at += 2 + hello.readUInt16BE(at);
+    at += 1 + hello.readUInt8(at) + 2;
+    for (; at < hello.length; at += 4 + hello.readUInt16BE(at + 2)) {
+      if (hello.readUInt16BE(at) !== 16) continue;
+      const offers = hello.subarray(at + 6, at + 4 + hello.readUInt16BE(at + 2));
+      for (let i = 0; i < offers.length; i += 1 + offers[i])
+        if (['h2', 'http/1.1'].includes(offers.toString('latin1', i + 1, i + 1 + offers[i]))) return true;
+    }
+  } catch { /* cut short: not a page */ }
+  return false;
+}
+
+// The proxy for https:. It never decrypts: it reads the first message and connects only if that opens a page on a listed host.
+export async function webOnly(rules, addresses = []) {
+  const known = new Map(addresses.map(pair => pair.split(' ')));
+  const server = createServer(client => {
+    let bytes = Buffer.alloc(0), target;
+    const drop = () => client.destroy();
+    client.on('error', drop).setTimeout(30000, drop);
+    client.on('data', function read(chunk) {
+      bytes = Buffer.concat([bytes, chunk]);
+      if (bytes.length > 65536) return drop();
+      if (!target) {
+        const end = bytes.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        const [, host, port] = /^CONNECT ([^\s:]+):(\d+) HTTP\/1\.1\r\n/.exec(bytes.toString('latin1', 0, end + 2)) ?? [];
+        if (!host || !inHosts(host.toLowerCase(), rules.hosts) || !['443', ...rules.ports].includes(port)) return drop();
+        target = { host: known.get(host.toLowerCase()) ?? host, port: Number(port) };
+        bytes = bytes.subarray(end + 4);
+        client.write('HTTP/1.1 200 OK\r\n\r\n');
+      }
+      const web = opensWeb(bytes);
+      if (web === undefined) return;
+      if (!web) return drop();
+      client.off('data', read).pause().setTimeout(0);
+      const site = connect(target, () => { site.write(bytes); client.pipe(site).pipe(client); });
+      site.on('error', drop).on('close', drop);
+      client.on('close', () => site.destroy());
+    });
+  });
+  await new Promise((resolve, reject) => server.on('error', reject).listen(0, '127.0.0.1', resolve));
+  return server;
+}
 
 export async function launch({ profile, rules, addresses = [], onRefused = () => {} }) {
   const resolver = [...addresses.map(pair => 'MAP ' + pair), 'MAP * ~NOTFOUND', ...rules.hosts.filter(h => !addresses.some(pair => pair.startsWith(h + ' '))).flatMap(h => ['EXCLUDE ' + h, 'EXCLUDE *.' + h])].join(', ');
+  const filter = await webOnly(rules, addresses);
   const child = spawn('/usr/bin/chromium', [
     '--user-data-dir=' + profile, '--password-store=basic', '--no-first-run', '--no-default-browser-check',
     '--disable-quic', '--start-maximized', 
     // Reports that Chromium itself would POST to a site, which Fetch never sees either.
     '--disable-features=Reporting,NetworkErrorLogging,DocumentReporting',
-    '--host-resolver-rules=' + resolver, '--proxy-pac-url=' + onlyPages(rules.ports), '--remote-debugging-pipe', 'about:blank',
+    '--host-resolver-rules=' + resolver, '--proxy-pac-url=' + proxies(rules.ports, filter.address().port), '--remote-debugging-pipe', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const waiting = new Map(), listeners = new Set();
   let id = 0, buffer = '';
   // Fail closed: the browser never outlives the guard.
   process.on('exit', () => child.kill('SIGKILL'));
-  child.on('exit', () => { for (const { reject } of waiting.values()) reject(new Error('Chromium exited')); });
+  child.on('exit', () => { filter.close(); for (const { reject } of waiting.values()) reject(new Error('Chromium exited')); });
 
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     waiting.set(++id, { resolve, reject });
