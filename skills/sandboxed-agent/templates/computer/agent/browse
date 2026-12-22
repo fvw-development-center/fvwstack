@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Drive the browser: open URL | read | click N | type N TEXT | press KEY | scroll [SCREENS] | back | shot FILE"""
+import base64
+import http.client
+import json
+import socket
+import sys
+
+
+class Browser(http.client.HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(90)
+        self.sock.connect('/run/browser/browser.sock')
+
+
+args = sys.argv[1:]
+if not args or (args[0] == 'shot' and len(args) != 2):
+    sys.exit(__doc__)
+connection = Browser('browser')
+connection.request('POST', '/', json.dumps(args))
+response = connection.getresponse()
+body = response.read().decode()
+if response.status != 200:
+    sys.exit('error: ' + body)
+if args[0] == 'shot':
+    with open(args[1], 'wb') as image:
+        image.write(base64.b64decode(body))
+    body = 'saved ' + args[1]
+print(body)

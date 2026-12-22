@@ -1,0 +1,19 @@
+[Unit]
+Description=Scoped omp model gateway for sandboxed agents
+Requires=sandboxed-agents-broker.service
+After=sandboxed-agents-broker.service
+
+[Service]
+Type=exec
+Environment=PATH=%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+Environment=OMP_AUTH_BROKER_URL=http://127.0.0.1:18765
+ExecStartPre=/usr/bin/curl -fsS --retry 45 --retry-connrefused --retry-delay 1 --max-time 2 -o /dev/null --unix-socket /var/run/docker.sock http://localhost/_ping
+ExecStart=/usr/bin/env omp auth-gateway serve --bind=@ADDRESS@ "--clients=@CLIENTS@"
+ExecStartPost=/usr/bin/curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --max-time 2 -o /dev/null http://@ADDRESS@/healthz
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

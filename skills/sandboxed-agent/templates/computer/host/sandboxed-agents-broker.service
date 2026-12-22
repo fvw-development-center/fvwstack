@@ -1,0 +1,13 @@
+[Unit]
+Description=Local omp credential broker for sandboxed agents
+
+[Service]
+Type=exec
+Environment=PATH=%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env omp auth-broker serve --bind=127.0.0.1:18765
+ExecStartPost=/usr/bin/curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --max-time 2 -o /dev/null http://127.0.0.1:18765/v1/healthz
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=130s
+UMask=0077
+NoNewPrivileges=true
