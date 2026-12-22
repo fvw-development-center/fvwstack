@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createSocket } from 'node:dgram';
 import { createServer } from 'node:http';
-import { launch, refusal, ruleset } from './guard.mjs';
+import { connect as dial, createServer as listen } from 'node:net';
+import { connect as secure } from 'node:tls';
+import { launch, refusal, ruleset, webOnly } from './guard.mjs';
 
 const rules = ruleset(
   { hosts: ['example.org', 'cdn.example'], blocked_pages: ['example.org/messages', 'example.org/account/'], private: ['^/api/inbox', 'inboxQuery'], context: { people: ['ada'] } },
@@ -30,6 +32,35 @@ assert.equal(post('https://evil.example/api/search'), 'host');
 assert.equal(get('https://example.org/people/ada'), null);
 assert.equal(get('https://example.org/people/bob'), 'person');
 assert.equal(get('https://example.org/people/ada/..%2fbob'), 'person');
+
+// The proxy for https: passes on only a connection that opens a page on a listed host.
+{
+  let heard = 0;
+  const site = listen(socket => socket.on('error', () => {}).on('data', data => { heard += data.length; }));
+  await new Promise(resolve => site.listen(0, '127.0.0.1', resolve));
+  const { port } = site.address();
+  const proxy = await webOnly(ruleset({ hosts: ['site.test', '127.0.0.1.test'], ports: [String(port)] }), ['site.test 127.0.0.1']);
+  const reaches = async (address, start) => {
+    heard = 0;
+    const socket = dial(proxy.address().port, '127.0.0.1').on('error', () => {});
+    socket.write(`CONNECT ${address} HTTP/1.1\r\nHost: ${address}\r\n\r\n`);
+    const open = await new Promise(resolve => socket.once('data', () => resolve(true)).once('close', () => resolve(false)));
+    if (open) start(socket);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    socket.destroy();
+    return heard > 0;
+  };
+  const tls = offers => socket => secure({ socket, servername: 'site.test', ALPNProtocols: offers }).on('error', () => {});
+  assert.equal(await reaches('site.test:' + port, tls(['h2', 'http/1.1'])), true, 'a page');
+  assert.equal(await reaches('site.test:' + port, tls()), false, 'TLS that is not for a page');
+  assert.equal(await reaches('site.test:' + port, tls(['webrtc'])), false, 'TLS for something else');
+  assert.equal(await reaches('site.test:' + port, socket => socket.write(Buffer.from('000300082112a442', 'hex'))), false, 'no TLS');
+  assert.equal(await reaches('evil.example:' + port, tls(['h2'])), false, 'another host');
+  assert.equal(await reaches('127.0.0.1:' + port, tls(['h2'])), false, 'an address');
+  assert.equal(await reaches('site.test:22', tls(['h2'])), false, 'another port');
+  proxy.close();
+  site.close();
+}
 
 // In a real browser: every way a page can write must fail to reach this server.
 const received = [];
@@ -65,11 +96,19 @@ await page.evaluate(`new Worker(URL.createObjectURL(new Blob(["new WebSocket('ws
 // A refused request must stay refused when its frame goes away.
 for (let i = 0; i < 3; i++) await page.evaluate(`new Promise(done => { const f = document.createElement('iframe'); f.src = 'http://${site}/frame';
   f.onload = () => setTimeout(() => { f.remove(); done(0); }, 300); document.body.append(f); })`);
-// WebRTC over UDP and TCP.
+// WebRTC over UDP, TCP and TLS. A browser's first connection can stall without trying, so open more until one has failed.
 const udp = await new Promise(resolve => { const socket = createSocket('udp4'); socket.on('error', () => resolve('refused')); socket.bind(0, () => resolve('open')); });
 assert.equal(udp, 'refused', 'UDP');
-await page.evaluate(`(async () => { const c = new RTCPeerConnection({ iceServers: [{ urls: 'turn:${site}?transport=tcp', username: 'x', credential: 'x' }] });
-  c.createDataChannel('x'); await c.setLocalDescription(await c.createOffer()); })()`);
+for (const scheme of ['turn', 'turns']) assert.equal(await page.evaluate(`new Promise(resolve => {
+  const attempt = async () => {
+    const c = new RTCPeerConnection({ iceServers: [{ urls: '${scheme}:${site}?transport=tcp', username: 'x', credential: 'x' }] });
+    (window.kept ??= []).push(c);
+    c.onicecandidateerror = () => { clearInterval(more); resolve('tried and failed'); };
+    c.createDataChannel('x'); await c.setLocalDescription(await c.createOffer());
+  };
+  const more = setInterval(attempt, 2000);
+  setTimeout(() => { clearInterval(more); resolve('never tried'); }, 40000);
+  attempt(); })`), 'tried and failed', scheme);
 // Preloading a page that may not be opened.
 await page.evaluate(`(() => { const s = document.createElement('script'); s.type = 'speculationrules';
   s.textContent = JSON.stringify({ prerender: [{ urls: ['/hidden/1'], eagerness: 'immediate' }], prefetch: [{ urls: ['/hidden/2'], eagerness: 'immediate' }] }); document.head.append(s); })()`);
