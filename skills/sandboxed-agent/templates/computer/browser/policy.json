@@ -13,5 +13,7 @@
   "AudioCaptureAllowed": false,
   "VideoCaptureAllowed": false,
   "MetricsReportingEnabled": false,
-  "BackgroundModeEnabled": false
+  "BackgroundModeEnabled": false,
+  "NetworkPredictionOptions": 2,
+  "WebRtcIPHandling": "disable_non_proxied_udp"
 }

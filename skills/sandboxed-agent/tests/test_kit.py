@@ -11,6 +11,7 @@ KIT = Path(__file__).resolve().parents[1] / 'templates/computer'
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(KIT))
 SCRATCH = tempfile.TemporaryDirectory()
+unittest.addModuleCleanup(SCRATCH.cleanup)
 os.environ['XDG_STATE_HOME'] = SCRATCH.name
 import runtime
 import seen
@@ -91,6 +92,53 @@ class Evidence(unittest.TestCase):
         self.assertEqual(seen.check({}, self.PAGES), ([], []))
 
 
+class Leftovers(unittest.TestCase):
+    """The agent decides what is in its work folder."""
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(dir=SCRATCH.name))
+        self.result = self.work / 'result.json'
+
+    def test_reads_only_a_plain_result(self):
+        self.result.write_text('{"complete": true}')
+        self.assertEqual(runtime.read_result(self.result), {'complete': True})
+        self.result.write_text('{"text": "half ' + chr(92) + 'ud800 character"}')
+        json.dumps(runtime.read_result(self.result), ensure_ascii=False).encode()
+        for text in ('[' * 200_000, '{', ' ' * (runtime.RESULT_LIMIT + 1)):
+            self.result.write_text(text)
+            self.assertIsNone(runtime.read_result(self.result))
+        self.result.unlink()
+        self.assertIsNone(runtime.read_result(self.result))
+        os.mkfifo(self.result)
+        self.assertIsNone(runtime.read_result(self.result))
+        self.result.unlink()
+        self.result.symlink_to('/etc/hostname')
+        self.assertIsNone(runtime.read_result(self.result))
+
+    def test_clears_and_defuses(self):
+        outside = Path(tempfile.mkdtemp(dir=SCRATCH.name)) / 'keep.txt'
+        outside.write_text('keep')
+        (self.work / 'sub/.git').mkdir(parents=True)
+        (self.work / 'sub/.git/config').write_text('x')
+        (self.work / 'sub/notes.txt').write_text('x')
+        (self.work / 'link').symlink_to(outside)
+        (self.work / 'folder-link').symlink_to(outside.parent)
+        (self.work / 'closed').mkdir(mode=0)
+        runtime.defuse(self.work)
+        self.assertEqual(sorted(path.name for path in self.work.rglob('*')), ['closed', 'notes.txt', 'sub'])
+        (self.work / 'closed').chmod(0)
+        runtime.clear(self.work)
+        self.assertFalse(self.work.exists())
+        self.assertEqual(outside.read_text(), 'keep')
+        runtime.clear(self.work)  # Nothing there is fine.
+
+    def test_task_id_cannot_leave_the_folder(self):
+        root = Path(tempfile.mkdtemp(dir=SCRATCH.name))
+        (root / 'agent.toml').write_text(BASE.replace('harbor-notes', 'path-notes'))
+        with self.assertRaises(runtime.SetupError):
+            runtime.Computer(runtime.Agent(root)).do({'id': '../../victim'})
+
+
 class Publishing(unittest.TestCase):
     """Real Git repositories, with the push guard installed as in the container."""
 
@@ -154,6 +202,17 @@ class Publishing(unittest.TestCase):
         self.git('commit', '-qam', 'Sneak')
         self.assertNotEqual(self.git('push', 'origin', 'HEAD:main', check=False).returncode, 0)
         self.git('reset', '-q', '--hard', self.base)
+        # A file that comes and goes would stay in the history.
+        self.write('secret.txt', 'x')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Add')
+        self.git('rm', '-q', 'secret.txt')
+        self.git('commit', '-qm', 'Remove')
+        self.assertNotEqual(self.git('push', 'origin', 'HEAD:main', check=False).returncode, 0)
+        self.git('checkout', '-q', '--orphan', 'fresh')
+        self.git('commit', '-qm', 'Replace history')
+        self.assertNotEqual(self.git('push', '--force', 'origin', 'HEAD:main', check=False).returncode, 0)
+        self.git('checkout', '-q', '-B', 'main', self.base)
         for target in ('HEAD:refs/heads/other', ':refs/heads/main', 'HEAD:refs/tags/v1'):
             self.assertNotEqual(self.git('push', 'origin', target, check=False).returncode, 0, target)
 

@@ -2,7 +2,7 @@
 
 An agent can misread a page, fill in what it expected, or stop early and say it is done. So a program decides what counts, using what the browser recorded rather than what the agent says.
 
-With `run.tasks` and a browser, each entry of `items` needs a `url` that was on screen and a `quote` that was on screen at that address or next to a link to it; only letters and digits are compared. The rest goes to `dropped` with the reason. That does not prove that nothing is missing or that other fields are right. Without a browser, results are not checked at all.
+With `run.tasks` and a browser, each entry of `items` needs a `url` that was on screen and a `quote` that was on screen at that address or on a page that links to it; only letters and digits are compared. The rest goes to `dropped` with the reason. That does not prove that nothing is missing or that other fields are right. Without a browser, results are not checked at all.
 
 Write your own runner when the task needs more: `new --runner collect.py`, or `[run] command = ["python3", "-B", "collect.py"]`. `computer run` passes it any arguments:
 
@@ -33,6 +33,7 @@ sys.exit(incomplete)  # `computer status` shows it.
 - `do` returns the agent's result and `pages`, one entry for each time it read the page: `url`, `links` (addresses) and `plain` (all text on the page, in reading order). A link is not tied to its text there; use the order of the text, or open each page.
 - `Seen(pages)` has `links`, and `text(words, url)` for words at an address. Leave out `url` to look everywhere.
 - For an agent that reads files, use `from_files(path, ...)` from `seen` the same way: check that every quote is in a file and that every row of the input was answered exactly once.
+- `results` may hold files from an earlier run on the same day. Replace them all in a full run, or reuse them on purpose.
 - The runner runs on this machine with your rights, unlike the agent. Keep it to preparing tasks and checking results.
 
 Checks worth writing:

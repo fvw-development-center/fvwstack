@@ -10,7 +10,7 @@ const browser = await launch({ profile: '/profile/chromium', rules: await loadRu
 for (const url of process.argv.slice(2)) {
   const page = await browser.open(url);
   await new Promise(resolve => setTimeout(resolve, 10000));
-  const seen = page.errorText ?? await page.evaluate(
+  const seen = page.errorText ?? await page.apart(
     '({ at: location.href, title: document.title, links: document.links.length, characters: document.body.innerText.length, starts: document.body.innerText.replace(/\\s+/g, " ").slice(0, 300) })');
   console.log(JSON.stringify({ url, seen }));
   await page.close();

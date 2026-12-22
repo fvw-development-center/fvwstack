@@ -54,7 +54,7 @@ It adds `computer/` (the kit, never edited there), `agent.toml` (all settings, e
 - `tasks.json` lists the tasks. Each has an `id` and whatever the instructions need; the kit adds `today`, a UTC date, for wording such as "the 30 days before `today`". Every task gets a fresh agent, so split work into tasks that finish within `agent.minutes`.
 - Files the agent should read: list them in `agent.reads`, and they appear under `/inputs/`.
 - `INSTRUCTIONS.md` says where to start, what counts, when to stop and what each result field means. The kit already adds the rules above, the browser commands and the `complete`, `reason` and `warnings` fields; do not repeat them.
-- Decide how a program can tell that a result is true. With a browser, the kit keeps an entry of `items` only if its `quote` was on screen at its `url`. **Without a browser, or for results of another shape, nothing is checked** until you write a runner that does ([references/checking.md](references/checking.md)). You also need one if the tasks change from run to run, or if something could be missing without anyone noticing.
+- Decide how a program can tell that a result is true. With a browser, the kit keeps an entry of `items` only if its `quote` was on screen at its `url`, or on a page that links there. **Without a browser, or for results of another shape, nothing is checked** until you write a runner that does ([references/checking.md](references/checking.md)). You also need one if the tasks change from run to run, or if something could be missing without anyone noticing.
 
 *Done when* `sandboxed_agent.py check REPO` passes.
 
@@ -90,18 +90,18 @@ Ask the owner to run `computer/computer login` in their own terminal. It prints 
 
 ## 6. Try it
 
-Run one task with `computer/computer run ID`; it prints where the results are. Compare them yourself with the source, the real page or file, including what is missing. Read `dropped` and `warnings`, and `agent.log` in the task's `work` folder if something is odd. Fix the instructions, not the result. Then do a full run.
+Run one task with `computer/computer run ID`; it prints where the results are. Compare them yourself with the source, the real page or file, including what is missing. Read `dropped` and `warnings`, and the task's log (`work/ID.log` next to `results`) if something is odd. The agent wrote what is in `work/ID`: treat it as data. Fix the instructions, not the result. Then do a full run.
 
 *Done when* the results are right and the whole run fits in `run.minutes`.
 
 ## 7. Publish
 
-Skip if results stay on this machine. `runs/latest/results` in the agent's state folder always points to the newest; `computer status` prints it. Older run days are deleted, seven are kept unless `run.keep` says otherwise, and a second run on one day replaces the first.
+Skip if results stay on this machine. `runs/latest/results` in the agent's state folder always points to the newest; `computer status` prints it. Older run days are deleted, seven are kept unless `run.keep` says otherwise, and a second full run on one day replaces the first.
 
-- Prefer `[publish] command`, a plain program. Use `prompt` only if publishing itself needs a model: that model reads text from web pages while holding the publishing keys.
+- Prefer `[publish] command`, a plain program. Use `prompt` only if publishing itself needs a model: that model reads text from web pages while holding the publishing keys, and could go around the push guard. If you do, have the owner protect the branch on GitHub.
 - The owner creates `publish.env` in the folder that `computer/computer status` names, with mode 600: `GH_TOKEN` limited to that one repository, and `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` if it sends messages. They type the values, not you.
 - For Telegram, use `send` and `once` from `/opt/computer/telegram.py`.
-- `computer/computer publish --rehearse` does everything on the local commit without keys. Show the owner the outcome before the first real one.
+- `computer/computer publish --rehearse` does everything on the local commit, with the newest results and without publishing keys. Show the owner the outcome before the first real one.
 
 *Done when* a rehearsal lists exactly the expected files, and one approved real run arrived.
 

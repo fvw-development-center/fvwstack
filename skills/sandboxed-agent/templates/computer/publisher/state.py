@@ -52,7 +52,10 @@ def guard(repo, base, updates):
         _, local, target, _ = line.split()
         if target != f'refs/heads/{BRANCH}' or set(local) == {'0'}:
             raise ValueError('This agent may only publish to its own branch')
-        paths = git(repo, 'diff', '--name-only', '--no-renames', '-z', base, local).split(b'\0')
+        # Every commit counts, not only the outcome: a file added and deleted again would stay in the history.
+        if git(repo, 'merge-base', base, local).decode().strip() != base:
+            raise ValueError('The push would drop published commits')
+        paths = git(repo, 'log', '-m', '--format=', '--name-only', '--no-renames', '-z', f'{base}..{local}').split(b'\0')
         if any(not allowed(path.decode()) for path in paths if path):
             raise ValueError('The push includes files outside publish.paths')
 

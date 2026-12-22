@@ -14,7 +14,8 @@ class Seen:
     """What was on screen: `links`, and whether some words were there."""
 
     def __init__(self, pages):
-        self.pages = [({page['url'].split('#')[0], *page['links']}, letters(page['plain'])) for page in pages]
+        self.pages = [({page['url'].split('#')[0], *(link for link in page['links'] if isinstance(link, str))}, letters(str(page['plain'])))
+                      for page in pages]
         self.links = {link for links, _ in self.pages for link in links}
 
     def text(self, words, url=None):

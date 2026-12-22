@@ -67,15 +67,15 @@ const browser = await launch({ profile: '/profile/chromium', rules, onRefused: (
 const page = await browser.open('about:blank');
 const settle = async (ms = 2500) => {
   for (let i = 0; i < 30; i++) {
-    if (await within(page.evaluate('document.readyState'), 5000).catch(() => '') === 'complete') break;
+    if (await within(page.apart('document.readyState'), 5000).catch(() => '') === 'complete') break;
     await pause(500);
   }
   await pause(ms);
 };
-const where = () => within(page.evaluate('location.href'), 5000);
+const where = () => within(page.apart('location.href'), 5000);
 const target = async (number, ready = '') => {
   if (!/^\d+$/.test(number ?? '')) throw new Error('expected a control number from the last read');
-  const spot = await within(page.evaluate(`(() => {
+  const spot = await within(page.apart(`(() => {
     const el = window.__computerNodes?.[${number}];
     if (!el?.isConnected) return null;
     el.scrollIntoView({ block: 'center', behavior: 'instant' });
@@ -99,8 +99,8 @@ const commands = {
     return where();
   },
   async read() {
-    const { plain, links, text, ...rest } = await within(page.evaluate(`(${render})(${rules.link ?? null}, ${rules.mark ?? null})`), 15000);
-    appendFileSync('/record/pages.jsonl', JSON.stringify({ url: rest.url, links, plain }) + '\n');
+    const { plain, links, text, ...rest } = await within(page.apart(`(${render})(${rules.link ?? null}, ${rules.mark ?? null})`), 15000);
+    appendFileSync('/record/pages.jsonl', JSON.stringify({ url: rest.url, links, plain: plain.slice(0, 2_000_000) }) + '\n');
     const cut = text.length > 40000 ? text.slice(0, 40000) + '\n(cut: scroll and read again)' : text;
     return `${rest.title}\n${rest.url}\n---\n${cut}`;
   },
@@ -125,14 +125,14 @@ const commands = {
       await pause(1200);
     }
     // At the end of the page, give more content time to load.
-    const position = () => within(page.evaluate('(' + scroller + ')()'), 5000);
+    const position = () => within(page.apart('(' + scroller + ')()'), 5000);
     const { end } = await position();
     for (let i = 0, now; i < 16 && (now = await position()).end === end && now.top > end - 400; i++) await pause(500);
     await settle(1500);
     const { top, end: last } = await position();
     return `scrolled ${top} of ${last}`;
   },
-  async back() { await page.evaluate('history.back()'); await settle(); return where(); },
+  async back() { await page.apart('history.back()'); await settle(); return where(); },
   async shot() { return (await within(page.send('Page.captureScreenshot', { format: 'png' }), 15000)).data; },
 };
 

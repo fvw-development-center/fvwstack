@@ -5,12 +5,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const inHosts = (host, hosts) => hosts.some(name => host === name || host.endsWith('.' + name));
-const tidy = path => decodeURIComponent(path).replace(/\/+/g, '/').toLowerCase();
+// One spelling for all the ways to write a path: decoded, lowercase, without empty, '.' and '..' steps.
+const tidy = path => '/' + decodeURIComponent(path).toLowerCase().split(/[\\/]+/).reduce((steps, step) =>
+  step === '..' ? steps.slice(0, -1) : step === '.' || !step ? steps : [...steps, step], []).join('/');
 
-export function ruleset({ hosts, blocked_pages = [], private: patterns = [], context = {} }, site = {}) {
+export function ruleset({ hosts, blocked_pages = [], private: patterns = [], context = {}, ports = [] }, site = {}) {
   return {
-    hosts, context,
-    blocked: blocked_pages.map(page => [page.split('/')[0], tidy(page.slice(page.indexOf('/'))).replace(/\/$/, '')]),
+    hosts, context, ports,
+    blocked: blocked_pages.map(page => [page.split('/')[0], tidy(page.slice(page.indexOf('/')))]),
     patterns: patterns.map(pattern => new RegExp(pattern, 'i')),
     decide: site.decide, link: site.link, mark: site.mark,
   };
@@ -25,27 +27,32 @@ export async function loadRules(folder = '/config') {
 // Returns the reason to refuse a request, or null to let it through.
 export function refusal({ url, method, headers = {}, postData = '' }, rules) {
   const address = new URL(url);
-  const { protocol, hostname, pathname, search } = address;
+  const { protocol, hostname, port, pathname, search } = address;
   if (protocol === 'data:' || protocol === 'blob:') return null;
-  if (!inHosts(hostname, rules.hosts)) return 'host';
+  // A listed name can point at this machine or its network; other ports are where private services listen.
+  if (!inHosts(hostname, rules.hosts) || (port && !rules.ports.includes(port))) return 'host';
   const path = tidy(pathname);
-  if (rules.blocked.some(([host, start]) => inHosts(hostname, [host]) && (path === start || path.startsWith(start + '/')))) return 'private';
+  if (rules.blocked.some(([host, start]) => inHosts(hostname, [host]) && path.startsWith(start) && !/[a-z0-9_-]/.test(path[start.length] ?? ''))) return 'private';
   if (rules.patterns.some(rule => rule.test(path) || rule.test(decodeURIComponent(search).slice(1)))) return 'private';
   // Site rules may refuse anything with a reason of their own, but can only 'allow' a request on a listed host.
-  const verdict = rules.decide?.({ url: address, method, headers, postData, context: rules.context });
+  const verdict = rules.decide?.({ url: address, path, method, headers, postData, context: rules.context });
   if (verdict && verdict !== 'allow') return verdict;
   return verdict === 'allow' || ['GET', 'HEAD', 'OPTIONS'].includes(method) ? null : 'write';
 }
 
-// WebSockets are not requests, so Fetch never sees them. Send them to a proxy that does not exist.
-const NO_SOCKETS = 'data:application/x-ns-proxy-autoconfig;base64,' + Buffer.from(
-  "function FindProxyForURL(url) { return /^https?:/.test(url) ? 'DIRECT' : 'PROXY 127.0.0.1:9'; }").toString('base64');
+// WebSockets and WebRTC's TCP connections are not requests, so Fetch never sees them. Send them, and anything on another
+// port, to a proxy that does not exist. WebRTC and WebTransport over UDP are refused by seccomp.json.
+const onlyPages = ports => 'data:application/x-ns-proxy-autoconfig;base64,' + Buffer.from(
+  `function FindProxyForURL(url) { return /^https?:\\/\\/[^\\/:]+(:(${['80', '443', ...ports].join('|')}))?\\//.test(url) ? 'DIRECT' : 'PROXY 127.0.0.1:9'; }`).toString('base64');
 
 export async function launch({ profile, rules, addresses = [], onRefused = () => {} }) {
   const resolver = [...addresses.map(pair => 'MAP ' + pair), 'MAP * ~NOTFOUND', ...rules.hosts.filter(h => !addresses.some(pair => pair.startsWith(h + ' '))).flatMap(h => ['EXCLUDE ' + h, 'EXCLUDE *.' + h])].join(', ');
   const child = spawn('/usr/bin/chromium', [
     '--user-data-dir=' + profile, '--password-store=basic', '--no-first-run', '--no-default-browser-check',
-    '--disable-quic', '--start-maximized', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--host-resolver-rules=' + resolver, '--proxy-pac-url=' + NO_SOCKETS, '--remote-debugging-pipe', 'about:blank',
+    '--disable-quic', '--start-maximized', 
+    // Reports that Chromium itself would POST to a site, which Fetch never sees either.
+    '--disable-features=Reporting,NetworkErrorLogging,DocumentReporting',
+    '--host-resolver-rules=' + resolver, '--proxy-pac-url=' + onlyPages(rules.ports), '--remote-debugging-pipe', 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const waiting = new Map(), listeners = new Set();
   let id = 0, buffer = '';
@@ -66,7 +73,6 @@ export async function launch({ profile, rules, addresses = [], onRefused = () =>
       return;
     }
     if (['page', 'iframe'].includes(targetInfo.type)) {
-      await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
       await send('Network.enable', {}, sessionId);
       await send('Network.setBypassServiceWorker', { bypass: true }, sessionId);
       await send('Page.enable', {}, sessionId);
@@ -75,14 +81,14 @@ export async function launch({ profile, rules, addresses = [], onRefused = () =>
     await send('Runtime.runIfWaitingForDebugger', {}, sessionId);
   }
 
-  function paused({ requestId, request }, sessionId) {
+  function paused({ requestId, request }) {
     let reason;
     try { reason = refusal(request, rules); } catch { reason = 'unreadable'; }
     if (reason) onRefused(reason, request);
     // The page may have gone by the time we answer; an unanswered request stays blocked.
-    if (!reason) send('Fetch.continueRequest', { requestId }, sessionId).catch(() => {});
+    if (!reason) send('Fetch.continueRequest', { requestId }).catch(() => {});
     // Some pages retry refused telemetry at once and forever, so answer slowly.
-    else setTimeout(() => send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, sessionId).catch(() => {}), 1000);
+    else setTimeout(() => send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }).catch(() => {}), 1000);
   }
 
   child.stdio[4].setEncoding('utf8').on('data', chunk => {
@@ -96,7 +102,7 @@ export async function launch({ profile, rules, addresses = [], onRefused = () =>
       } else if (message.method === 'Target.attachedToTarget') {
         arm(message.params).catch(() => {}); // Never resumed, so an unguarded target cannot load.
       } else if (message.method === 'Fetch.requestPaused') {
-        paused(message.params, message.sessionId);
+        paused(message.params);
       } else if (message.method === 'Page.javascriptDialogOpening') {
         const accept = message.params.type === 'beforeunload';
         send('Page.handleJavaScriptDialog', { accept }, message.sessionId).catch(() => {});
@@ -105,6 +111,8 @@ export async function launch({ profile, rules, addresses = [], onRefused = () =>
     }
   });
 
+  // For the whole browser, not for each frame: a frame that goes away would release its refused requests.
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
   await autoAttach();
   async function open(url) {
     let targetId, session;
@@ -124,13 +132,19 @@ export async function launch({ profile, rules, addresses = [], onRefused = () =>
     ({ targetId } = await send('Target.createTarget', { url: 'about:blank' }));
     session = early.get(targetId) ?? await attached;
     listeners.delete(note);
-    const evaluate = async expression => {
-      const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, session);
+    const evaluate = async (expression, contextId) => {
+      const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, contextId, awaitPromise: true, returnByValue: true }, session);
       if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
       return result.value;
     };
+    // The same page, but with JavaScript of its own, so that the page's scripts cannot change what is read.
+    const apart = async expression => {
+      const { frameTree } = await send('Page.getFrameTree', {}, session);
+      const world = await send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'computer' }, session);
+      return evaluate(expression, world.executionContextId);
+    };
     const { errorText } = await send('Page.navigate', { url }, session);
-    return { errorText, evaluate, send: (method, params) => send(method, params, session), close: () => send('Target.closeTarget', { targetId }) };
+    return { errorText, evaluate, apart, send: (method, params) => send(method, params, session), close: () => send('Target.closeTarget', { targetId }) };
   }
   return { open, send, close: () => send('Browser.close').catch(() => {}) };
 }

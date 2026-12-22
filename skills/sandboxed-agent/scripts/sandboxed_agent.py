@@ -24,6 +24,7 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[1] / 'templates/computer'
 RECORD = 'KIT.json'
+STARTER = [{'id': 'example'}]
 INSTRUCTIONS = '''# {{What this agent does, in one line}}
 
 {{The task: what `/work/task.json` holds, what to look for, where to start and when to stop.}}
@@ -39,7 +40,8 @@ INSTRUCTIONS = '''# {{What this agent does, in one line}}
 
 
 def files(folder):
-    return {path.relative_to(folder).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+    # A link counts as an edit, even to an identical file: updating through it would write somewhere else.
+    return {path.relative_to(folder).as_posix(): 'link' if path.is_symlink() else hashlib.sha256(path.read_bytes()).hexdigest()
             for path in sorted(folder.rglob('*'))
             if (path.is_file() or path.is_symlink()) and '__pycache__' not in path.parts and path.name != RECORD}
 
@@ -112,7 +114,7 @@ def new(args):
     starters = {'agent.toml': '\n'.join(parts),
                 'INSTRUCTIONS.md': INSTRUCTIONS % json.dumps({**result, 'complete': True, 'reason': '', 'warnings': []}, indent=2)}
     if not args.runner:
-        starters['tasks.json'] = '[\n  {"id": "example"}\n]\n'
+        starters['tasks.json'] = json.dumps(STARTER, indent=1) + '\n'
     for name, text in starters.items():
         if (repo / name).exists():
             print(f'Kept your {name}')
@@ -136,6 +138,13 @@ def settings_error(repo, stop=False):
                 agent.path(name)
         if agent.browser.get('rules') and not agent.browser.get('rules_test'):
             raise SetupError('agent.toml: [browser] rules needs rules_test')
+        if not agent.part('run').get('command') and agent.tasks() == STARTER and not stop:
+            raise SetupError('tasks.json still holds the example task')
+        if agent.part('publish'):
+            agent.publishing()
+        if calendar := agent.part('schedule').get('calendar'):
+            if shutil.which('systemd-analyze') and subprocess.run(['systemd-analyze', 'calendar', calendar], capture_output=True).returncode:
+                raise SetupError(f'agent.toml: schedule.calendar {calendar!r} is not a systemd calendar expression')
         text = agent.path(agent.part('agent').get('instructions', 'INSTRUCTIONS.md')).read_text(encoding='utf-8')
         return 'the instructions still have {{placeholders}}' if '{{' in text and not stop else None
     except SetupError as exc:

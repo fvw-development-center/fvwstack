@@ -41,6 +41,8 @@ class Program(unittest.TestCase):
         code, text = self.run_program('new', '--name', 'harbor-notes', '--model', 'vendor/model-1', *more)
         self.assertEqual(code, 0, text)
         (self.repo / 'INSTRUCTIONS.md').write_text('# Read the notices\n')
+        if (self.repo / 'tasks.json').exists():
+            (self.repo / 'tasks.json').write_text('[{"id": "notices"}]')
         self.commit()
 
     def test_every_option_makes_valid_settings(self):
@@ -55,13 +57,27 @@ class Program(unittest.TestCase):
         self.assertEqual(self.run_program('check')[0], 0)
 
     def test_new_overwrites_nothing(self):
-        (self.repo / 'tasks.json').write_text('[]')
-        self.new()
-        self.assertEqual((self.repo / 'tasks.json').read_text(), '[]')
+        (self.repo / 'tasks.json').write_text('[{"id": "mine"}]')
+        self.assertIn('Kept your tasks.json', self.run_program('new', '--name', 'harbor-notes', '--model', 'vendor/model-1')[1])
+        self.assertEqual((self.repo / 'tasks.json').read_text(), '[{"id": "mine"}]')
         self.assertNotEqual(self.run_program('new', '--name', 'other', '--model', 'vendor/model-1')[0], 0)
+
+    def test_check_finds_mistakes_in_the_task_and_settings(self):
+        self.new('--publish', 'owner/notes', '--path', 'reports/x', '--schedule', '*-*-* 07:00:00 UTC')
+        good = (self.repo / 'agent.toml').read_text()
+        for name, text in (('tasks.json', '[{"id": "example"}]'), ('tasks.json', '[{"id": "a"}, {"id": "a"}]'), ('tasks.json', '[{"id": "../a"}]'),
+                           ('tasks.json', '[]'), ('tasks.json', '{'), ('agent.toml', good.replace('reports/x', '(')),
+                           ('agent.toml', good.replace('07:00:00', 'soon')), ('agent.toml', good.replace('owner/notes', 'notes'))):
+            before = (self.repo / name).read_text()
+            (self.repo / name).write_text(text)
+            with self.subTest(text):
+                self.assertEqual(self.run_program('check')[0], 1)
+            (self.repo / name).write_text(before)
+        self.assertEqual(self.run_program('check')[0], 0)
 
     def test_check_finds_placeholders_and_edits(self):
         self.run_program('new', '--name', 'harbor-notes', '--model', 'vendor/model-1')
+        (self.repo / 'tasks.json').write_text('[{"id": "notices"}]')
         self.assertIn('placeholders', self.run_program('check')[1])
         with (self.repo / 'computer/seen.py').open('a') as stream:
             stream.write('# mine\n')
@@ -79,6 +95,17 @@ class Program(unittest.TestCase):
         self.assertTrue((self.repo / 'computer/browser/extra.mjs').exists())
         self.assertFalse((self.repo / 'computer/telegram.py').exists())
         self.assertIn('Commit computer/ first', self.run_program('update')[1])
+
+    def test_update_does_not_write_through_a_link(self):
+        self.new()
+        outside, mine = Path(self.box.name) / 'outside.py', self.repo / 'computer/seen.py'
+        shutil.move(mine, outside)
+        mine.symlink_to(outside)
+        self.commit()
+        before = outside.read_text()
+        (self.skill / 'templates/computer/seen.py').write_text('# newer\n')
+        self.assertNotEqual(self.run_program('update')[0], 0)
+        self.assertEqual(outside.read_text(), before)
 
     def test_update_never_overwrites_an_edit(self):
         self.new()

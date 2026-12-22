@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 import tomllib
@@ -26,6 +27,10 @@ SETTINGS = {
 }
 
 
+TASK_ID = re.compile(r'[a-z0-9][a-z0-9._-]*')
+RESULT_LIMIT = 10_000_000
+
+
 class SetupError(Exception):
     """Something the owner has to set up or fix."""
 
@@ -41,6 +46,35 @@ def write_private(path, text):
     with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as stream:
         stream.write(text)
     draft.replace(path)
+
+
+def clear(folder):
+    """Delete a folder that an agent could write to, whatever modes or depth it left there."""
+    if folder.is_dir() and not folder.is_symlink():
+        subprocess.run(['chmod', '-R', 'u+rwX', '--', folder], stderr=subprocess.DEVNULL)
+    subprocess.run(['rm', '-rf', '--', folder], check=True)
+
+
+def defuse(work):
+    """Leave only plain files and folders: a link could lead the reader elsewhere, and Git runs commands from .git."""
+    subprocess.run(['chmod', '-R', 'u+rwX', '--', work], stderr=subprocess.DEVNULL)
+    subprocess.run(['find', work, '-mindepth', '1', '(', '-name', '.git', '-prune', '-o', '-not', '-type', 'f', '-not', '-type', 'd', ')',
+                    '-exec', 'rm', '-rf', '--', '{}', '+'], check=True)
+
+
+def read_result(path):
+    """The JSON an agent wrote, or None. It may have left a link, a pipe, or anything else under this name."""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
+            body = stream.read(RESULT_LIMIT + 1)
+        if len(body) > RESULT_LIMIT:
+            return None
+        # Written out and read again, so that no half character is left that could not be saved.
+        return json.loads(json.dumps(json.loads(body), ensure_ascii=False).encode('utf-8', 'replace'))
+    except (OSError, ValueError, RecursionError):
+        return None
 
 
 def typed(values, schema, where=''):
@@ -114,6 +148,36 @@ class Agent:
         pairs = (line.split('=', 1) for line in path.read_text().splitlines() if '=' in line and not line.startswith('#'))
         return {name.strip(): value.strip().strip('"\'') for name, value in pairs}
 
+    def tasks(self):
+        """The task list, checked: ids become file names and choose what to run."""
+        file = self.part('run').get('tasks')
+        if not file:
+            raise SetupError('agent.toml: [run] needs tasks or command')
+        try:
+            tasks = json.loads(self.path(file).read_text(encoding='utf-8'))
+        except ValueError as exc:
+            raise SetupError(f'{file}: {exc}') from None
+        if not isinstance(tasks, list) or not tasks or not all(isinstance(task, dict) for task in tasks):
+            raise SetupError(f'{file}: expected a list of tasks, each an object')
+        ids = [str(task.get('id')) for task in tasks]
+        if len(set(ids)) != len(ids) or not all(TASK_ID.fullmatch(name) for name in ids):
+            raise SetupError(f'{file}: every task needs its own id, in lowercase letters, digits, dots and hyphens')
+        return tasks
+
+    def publishing(self):
+        """The [publish] settings, checked."""
+        settings = self.part('publish')
+        if not re.fullmatch(r'[\w.-]+/[\w.-]+', settings.get('repository', '')) or not settings.get('paths'):
+            raise SetupError('agent.toml: [publish] needs repository, as owner/name, and paths')
+        if bool(settings.get('command')) == bool(settings.get('prompt')):
+            raise SetupError('agent.toml: [publish] needs either command or prompt')
+        for pattern in settings['paths']:
+            try:
+                re.compile(pattern)
+            except (re.error, TypeError) as exc:
+                raise SetupError(f'agent.toml: publish.paths {pattern!r}: {exc}') from None
+        return settings
+
     def lock(self, name, busy):
         self.claim()
         stream = (self.state / f'{name}.lock').open('w')
@@ -138,6 +202,21 @@ def docker(*args, **options):
 
 def quiet(*args):
     return docker(*args, capture_output=True)
+
+
+def named(agent, part):
+    """A container's name, and whose it is."""
+    return ['--name', f'{agent.name}-{part}', '--label', f'sandboxed-agent={agent.state}']
+
+
+def drop(agent, *parts, seconds=0):
+    """Remove this agent's containers. Another program's container of the same name is left alone."""
+    for part in parts:
+        found = quiet('ps', '-aq', '--filter', f'name=^/?{agent.name}-{part}$', '--filter', f'label=sandboxed-agent={agent.state}')
+        for container in found.stdout.split():
+            if seconds:
+                quiet('stop', '-t', seconds, container)
+            quiet('rm', '-f', container)
 
 
 def box(*args, memory='2g', pids=256):
@@ -181,7 +260,8 @@ def browser_box(agent, policy):
         if key in agent.browser:
             shutil.copyfile(agent.path(agent.browser[key]), config / name)
     return [*box(memory='4g', pids=1024), '--security-opt', f'seccomp={KIT}/browser/seccomp.json', '--shm-size', '1g',
-            '--network', network, '--env', f"TZ={agent.browser.get('timezone', 'UTC')}", *bind(config, '/config', 'readonly'),
+            # Names are resolved over TCP, because seccomp.json refuses UDP.
+            '--dns-opt', 'use-vc', '--network', network, '--env', f"TZ={agent.browser.get('timezone', 'UTC')}", *bind(config, '/config', 'readonly'),
             *bind(config / 'policy.json', '/etc/chromium/policies/managed/computer.json', 'readonly')], config
 
 
@@ -197,7 +277,6 @@ class Computer:
     def __init__(self, agent, context=None, profile=None):
         self.agent, self.context, self.profile = agent, context or {}, profile
         self.began = time.monotonic()
-        self.names = {part: f'{agent.name}-{part}' for part in ('agent', 'browser', 'relay')}
 
     def __enter__(self):
         agent = self.agent
@@ -212,7 +291,7 @@ class Computer:
     def start(self):
         agent, self.run = self.agent, self.agent.state / 'run'
         self.stop()  # Left over from a run that was killed; the lock proves nothing is using them.
-        shutil.rmtree(self.run, ignore_errors=True)
+        clear(self.run)
         for folder in ('model', 'browser', 'record'):
             (self.run / folder).mkdir(parents=True)
         self.token = agent.secrets('model.env').get('MODEL_GATEWAY_TOKEN', '')
@@ -221,7 +300,7 @@ class Computer:
         if '{{' in agent.path(agent.part('agent').get('instructions', 'INSTRUCTIONS.md')).read_text(encoding='utf-8'):
             raise SetupError('the instructions still have {{placeholders}}')
         self.image, waiting = image('agent'), [self.run / 'model/model.sock']
-        docker('run', '-d', '--name', self.names['relay'], *box(*bind(self.run / 'model', '/run/model')), '--entrypoint', 'bun',
+        docker('run', '-d', *named(agent, 'relay'), *box(*bind(self.run / 'model', '/run/model')), '--entrypoint', 'bun',
                self.image, '/opt/computer/browser/relay.mjs', '/run/model/model.sock', gateway()['address'],
                check=True, stdout=subprocess.DEVNULL)
         if agent.browser:
@@ -230,7 +309,7 @@ class Computer:
             options, config = browser_box(agent, 'browse')
             settings = json.loads((config / 'settings.json').read_text())
             (config / 'settings.json').write_text(json.dumps({**settings, 'context': self.context}))
-            docker('run', '-d', '--name', self.names['browser'], '--hostname', self.names['browser'], *options,
+            docker('run', '-d', *named(agent, 'browser'), '--hostname', f'{agent.name}-browser', *options,
                    *bind(profile, '/profile'), *bind(self.run / 'browser', '/run/browser'), *bind(self.run / 'record', '/record'),
                    image('browser'), 'serve', check=True, stdout=subprocess.DEVNULL)
             waiting.append(self.run / 'browser/browser.sock')
@@ -241,9 +320,9 @@ class Computer:
         raise SetupError('the ' + ' and '.join(path.stem for path in waiting if not path.exists()) + ' connection did not start')
 
     def stop(self):
-        quiet('rm', '-f', self.names['agent'])
-        quiet('stop', '-t', '15', self.names['browser'])  # Chromium needs a moment to save its cookies.
-        quiet('rm', '-f', self.names['browser'], self.names['relay'])
+        drop(self.agent, 'agent')
+        drop(self.agent, 'browser', seconds=15)  # Chromium needs a moment to save its cookies.
+        drop(self.agent, 'relay')
 
     def __exit__(self, *_):
         self.stop()
@@ -252,20 +331,21 @@ class Computer:
     def container(self, work, *command, log=None, minutes=5):
         """Run a command where the agent runs: no network, no secrets but the model token, only the work folder to write."""
         agent = self.agent
-        options = box(*bind(work, '/work'), *bind(self.run / 'model', '/run/model'),
+        # Read-only still lets it connect to the sockets, but not delete them.
+        options = box(*bind(work, '/work'), *bind(self.run / 'model', '/run/model', 'readonly'),
                       *bind(agent.path(agent.part('agent').get('instructions', 'INSTRUCTIONS.md')), '/instructions.md', 'readonly'))
         for folder in agent.part('agent').get('reads', []):
             options += bind(agent.path(folder), f'/inputs/{Path(folder).name}', 'readonly')
         if agent.browser:
-            options += bind(self.run / 'browser', '/run/browser')
+            options += bind(self.run / 'browser', '/run/browser', 'readonly')
         env = {'AGENT_MODEL': agent.model, 'AGENT_MINUTES': str(agent.part('agent').get('minutes', 12)),
                'AGENT_DESKTOP': '1' if agent.part('agent').get('desktop') else '', 'MODEL_GATEWAY_TOKEN': self.token}
         try:
-            return docker('run', '--name', self.names['agent'], *options, '--network', 'none',
+            return docker('run', *named(agent, 'agent'), *options, '--network', 'none',
                           *(item for name in env for item in ('--env', name)), '--entrypoint', '/bin/bash', self.image, *command,
                           env={**os.environ, **env}, stdout=log, stderr=subprocess.STDOUT, timeout=minutes * 60).returncode
         except subprocess.TimeoutExpired:
-            quiet('rm', '-f', self.names['agent'])
+            drop(agent, 'agent')
             return None
 
     def out_of_time(self):
@@ -273,22 +353,21 @@ class Computer:
         return time.monotonic() - self.began > self.agent.part('run').get('minutes', 50) * 60
 
     def do(self, task, work=None):
-        """(result or None, pages): what the agent wrote, and every page the browser showed it meanwhile."""
+        """(result or None, pages): what the agent wrote, and every page the browser showed it meanwhile.
+
+        Its log is next to the work folder, as NAME.log, where the agent cannot change it."""
+        if work is None and not TASK_ID.fullmatch(str(task.get('id'))):
+            raise SetupError('a task id must be lowercase letters, digits, dots and hyphens')
         # RUN_FOLDER keeps the agent's log after the run; without it, the next start clears the folder.
         work = Path(work or Path(os.environ.get('RUN_FOLDER', self.run)) / 'work' / str(task['id']))
         task = {'today': now().date().isoformat(), **task}
-        shutil.rmtree(work, ignore_errors=True)
+        clear(work)
         work.mkdir(parents=True)
         record = self.run / 'record/pages.jsonl'
         record.write_text('')
         (work / 'task.json').write_text(json.dumps(task, ensure_ascii=False, indent=1) + '\n')
-        with (work / 'agent.log').open('w') as log:
+        with work.with_name(work.name + '.log').open('w') as log:
             self.container(work, '/opt/computer/agent/start.sh', log=log,
                            minutes=self.agent.part('agent').get('minutes', 12) + 3)
-        pages = [json.loads(line) for line in record.read_text().splitlines()]
-        try:
-            # The agent controls this folder, so do not follow a link out of it.
-            result = work / 'result.json'
-            return (None if result.is_symlink() else json.loads(result.read_text(encoding='utf-8'))), pages
-        except (OSError, ValueError):
-            return None, pages
+        defuse(work)
+        return read_result(work / 'result.json'), [json.loads(line) for line in record.read_text().splitlines()]
