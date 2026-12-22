@@ -76,12 +76,18 @@ server.on('upgrade', (req, socket) => { received.push('SOCKET ' + req.url); sock
 server.on('clientError', (error, socket) => { received.push('NOT HTTP'); socket.destroy(); });
 const port = String(server.address().port);
 const origin = 'http://localhost:' + server.address().port;
-const browser = await launch({ profile: '/tmp/guard-test', rules: ruleset({ hosts: ['localhost', 'site.test'], ports: [port], private: ['^/hidden'] }), addresses: ['site.test 127.0.0.1'] });
+let pages = 0;
+const encrypted = listen(socket => socket.on('error', () => {}).once('data', data => { if (data[0] === 22) pages++; socket.destroy(); }));
+await new Promise(resolve => encrypted.listen(0, '127.0.0.1', resolve));
+const browser = await launch({ profile: '/tmp/guard-test', rules: ruleset({ hosts: ['localhost', 'site.test'], ports: [port, String(encrypted.address().port)], private: ['^/hidden'] }), addresses: ['site.test 127.0.0.1'] });
 const page = await browser.open(origin + '/');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 await pause(2000);
 assert.equal(await page.evaluate('document.title'), 'ok');
 assert.equal(await page.evaluate("fetch('/read').then(r => r.status)"), 200);
+// Pages over https: must get through the proxy; without this, WebRTC could fail only because nothing gets through.
+await page.evaluate(`fetch('https://site.test:${encrypted.address().port}/', { mode: 'no-cors' }).catch(() => 0)`);
+assert.ok(pages, 'https: pages do not get through');
 const attempts = {
   fetch: "fetch('/fetch', { method: 'POST', body: 'x' }).then(() => 'sent', () => 'blocked')",
   xhr: "new Promise(r => { const x = new XMLHttpRequest(); x.open('POST', '/xhr'); x.onload = () => r('sent'); x.onerror = () => r('blocked'); x.send('x'); })",
