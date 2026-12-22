@@ -46,7 +46,7 @@ export function refusal({ url, method, headers = {}, postData = '' }, rules) {
 // anything else but http: goes to a proxy that does not exist. WebRTC and WebTransport over UDP are refused by seccomp.json.
 const proxies = (ports, port) => 'data:application/x-ns-proxy-autoconfig;base64,' + Buffer.from(
   `function FindProxyForURL(url) { var web = /^(https?):\\/\\/[^\\/:]+(:(${['80', '443', ...ports].join('|')}))?\\//.exec(url);
-    return !web ? 'PROXY 127.0.0.1:9' : web[1] === 'http' ? 'DIRECT' : 'PROXY 127.0.0.1:${port}'; }`).toString('base64');
+    return !web ? 'PROXY 127.0.0.1:9' : web[1] === 'http' ? 'DIRECT' : 'PROXY guard.invalid:${port}'; }`).toString('base64');
 
 // Whether these bytes open a TLS connection that offers to speak HTTP; undefined while more bytes are needed.
 // Chromium always offers it for a page. WebRTC sends no TLS, or TLS without the offer, and a page cannot change that.
@@ -104,7 +104,8 @@ export async function webOnly(rules, addresses = []) {
 }
 
 export async function launch({ profile, rules, addresses = [], onRefused = () => {} }) {
-  const resolver = [...addresses.map(pair => 'MAP ' + pair), 'MAP * ~NOTFOUND', ...rules.hosts.filter(h => !addresses.some(pair => pair.startsWith(h + ' '))).flatMap(h => ['EXCLUDE ' + h, 'EXCLUDE *.' + h])].join(', ');
+  // A name for the proxy, since this also refuses plain addresses. No host is listed under .invalid, so no page can use it.
+  const resolver = ['MAP guard.invalid 127.0.0.1', ...addresses.map(pair => 'MAP ' + pair), 'MAP * ~NOTFOUND', ...rules.hosts.filter(h => !addresses.some(pair => pair.startsWith(h + ' '))).flatMap(h => ['EXCLUDE ' + h, 'EXCLUDE *.' + h])].join(', ');
   const filter = await webOnly(rules, addresses);
   const child = spawn('/usr/bin/chromium', [
     '--user-data-dir=' + profile, '--password-store=basic', '--no-first-run', '--no-default-browser-check',
