@@ -10,7 +10,8 @@
   computer test                       guard and attack tests; runs use only a setup that passed them
   computer check URL...               open pages with the saved sessions and list what the guard refused
   computer run [ID...]                do the tasks, or only these
-  computer publish                    publish the day's results
+  computer publish [--rehearse]       publish the day's results; a rehearsal works on the local commit, without
+                                      publishing keys, and leaves what it would publish for the owner to read
   computer all                        run, then publish: what the timer starts
   computer schedule show|on|off       the timer
   computer rebuild                    fresh images, for Chromium's security updates
@@ -254,8 +255,10 @@ def run(agent, *ids):
     return 1 if unfinished else 0
 
 
-def publish(agent):
-    settings, folder = agent.part('publish'), day_folder(agent)
+def publish(agent, mode=None):
+    settings, folder, rehearsal = agent.part('publish'), day_folder(agent), mode == '--rehearse'
+    if mode and not rehearsal:
+        raise SetupError('expected: computer publish [--rehearse]')
     for key in ('repository', 'paths'):
         if not settings.get(key):
             raise SetupError(f'agent.toml: [publish] needs {key}')
@@ -265,11 +268,19 @@ def publish(agent):
     with agent.lock('publish', 'publishing is already running'):
         state = agent.state / 'publish'
         state.mkdir(exist_ok=True, mode=0o700)
-        values = {**agent.secrets('model.env'), **agent.secrets('publish.env'), **{key: str(value) for key, value in settings.get('env', {}).items()},
+        keys = {} if rehearsal else agent.secrets('publish.env')
+        if rehearsal:
+            copy = state / 'rehearsal'
+            shutil.rmtree(copy, ignore_errors=True)
+            copy.mkdir()
+            subprocess.run(['git', 'clone', '--quiet', '--no-hardlinks', agent.root, copy / 'repo'], check=True)
+        values = {**agent.secrets('model.env'), **keys, **{key: str(value) for key, value in settings.get('env', {}).items()},
                   'AGENT_NAME': agent.name, 'AGENT_MODEL': agent.model, 'MODEL_GATEWAY': gateway()['address'],
                   'PUBLISH_REPOSITORY': settings['repository'], 'PUBLISH_BRANCH': settings.get('branch', 'main'),
                   'PUBLISH_PATHS': json.dumps(settings['paths']), 'PUBLISH_COMMAND': json.dumps(settings.get('command', [])),
-                  'PUBLISH_PROMPT': settings.get('prompt', ''), 'PUBLISH_SKILL': settings.get('skill', ''), 'PUBLISH_MINUTES': str(minutes)}
+                  'PUBLISH_PROMPT': settings.get('prompt', ''), 'PUBLISH_SKILL': settings.get('skill', ''), 'PUBLISH_MINUTES': str(minutes),
+                  'PUBLISH_CHECK': json.dumps(settings.get('check', [])), 'REHEARSAL': '1' if rehearsal else '',
+                  'AGENT_DESKTOP': '1' if settings.get('desktop') else ''}
         name = f'{agent.name}-publisher'
         quiet('rm', '-f', name)
         try:
@@ -278,6 +289,8 @@ def publish(agent):
                           '/opt/computer/publisher/start.sh', env={**os.environ, **values}, timeout=(minutes + 5) * 60).returncode
         finally:
             quiet('rm', '-f', name)
+            if rehearsal:
+                print(f"Rehearsed in {state / 'rehearsal/repo'}")
 
 
 def everything(agent):
@@ -304,6 +317,9 @@ def schedule(agent, action='show'):
     settings, name = agent.part('schedule'), unit_name(agent)
     if not settings.get('calendar'):
         raise SetupError('agent.toml: [schedule] needs calendar')
+    # Long enough for the run and the publishing after it, so systemd never cuts off a run that is within its limits.
+    minutes = settings.get('minutes') or (agent.part('run').get('minutes', 50) + agent.part('agent').get('minutes', 12)
+                                          + agent.part('publish').get('minutes', 15) + 15)
     # systemd expands % and splits on spaces.
     root, program = (str(path).replace('%', '%%') for path in (agent.root, KIT / 'computer'))
     units = {
@@ -315,7 +331,7 @@ After=network-online.target sandboxed-agents-gateway.service
 Type=oneshot
 WorkingDirectory={root}
 ExecStart=/usr/bin/env python3 -B "{program}" all
-TimeoutStartSec={settings.get('minutes', 75)}min
+TimeoutStartSec={minutes}min
 UMask=0077
 ''',
         f'{name}.timer': f'''[Unit]

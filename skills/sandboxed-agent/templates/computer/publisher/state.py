@@ -46,6 +46,8 @@ def recover(old_run, new):
 
 
 def guard(repo, base, updates):
+    if os.environ.get('REHEARSAL'):
+        raise ValueError('A rehearsal never pushes')
     for line in updates:
         _, local, target, _ = line.split()
         if target != f'refs/heads/{BRANCH}' or set(local) == {'0'}:
@@ -60,6 +62,9 @@ def publish(repo, base, message):
     outside = sorted(name for name in changed(repo, base) if not allowed(name))
     if outside:
         raise ValueError('The run changed files outside publish.paths: ' + ', '.join(outside[:5]))
+    if os.environ.get('REHEARSAL'):
+        print('A real run would publish:', *sorted(changed(repo, base)) or ['nothing'], sep='\n  ')
+        return
     pending = sorted(changed(repo, 'HEAD'))
     if pending:
         git(repo, 'add', '--all', '--', *pending)

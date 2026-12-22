@@ -37,6 +37,12 @@ class Settings(unittest.TestCase):
             with self.subTest(text), self.assertRaises(runtime.SetupError):
                 self.agent(text)
 
+    def test_every_setting_is_documented(self):
+        text = (KIT.parents[1] / 'references/settings.md').read_text()
+        for key, value in runtime.SETTINGS.items():
+            for name in [f'{key}.{inner}' for inner in value] if isinstance(value, dict) else [key]:
+                self.assertIn(f'`{name}`', text)
+
     def test_files_stay_in_the_repository(self):
         with self.assertRaises(runtime.SetupError):
             self.agent(BASE).path('../../etc/passwd')
@@ -135,6 +141,17 @@ class Publishing(unittest.TestCase):
         self.git('reset', '-q', '--hard', self.base)
         for target in ('HEAD:refs/heads/other', ':refs/heads/main', 'HEAD:refs/tags/v1'):
             self.assertNotEqual(self.git('push', 'origin', target, check=False).returncode, 0, target)
+
+    def test_rehearsal_publishes_nothing(self):
+        self.write('reports/today.md', 'news')
+        self.env['REHEARSAL'] = '1'
+        done = self.state('publish', self.repo, self.base, 'Update')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('reports/today.md', done.stdout)
+        self.git('add', '.')
+        self.git('commit', '-qm', 'News')
+        self.assertNotEqual(self.git('push', 'origin', 'HEAD:main', check=False).returncode, 0)
+        self.assertEqual(self.published(), ['README.md'])
 
     def test_carries_unpublished_files_over(self):
         self.write('reports/today.md', 'news')

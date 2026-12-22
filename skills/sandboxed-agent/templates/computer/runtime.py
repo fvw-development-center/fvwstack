@@ -21,7 +21,7 @@ SETTINGS = {
                 'timezone': str, 'login': dict},
     'run': {'tasks': str, 'command': list, 'minutes': int},
     'publish': {'repository': str, 'branch': str, 'paths': list, 'command': list, 'prompt': str, 'skill': str,
-                'minutes': int, 'env': dict},
+                'check': list, 'desktop': bool, 'minutes': int, 'env': dict},
     'schedule': {'calendar': str, 'minutes': int},
 }
 
@@ -111,7 +111,8 @@ class Agent:
             raise SetupError(f'{path} is missing')
         if path.stat().st_mode & 0o077:
             raise SetupError(f'{path} must have mode 600')
-        return dict(line.split('=', 1) for line in path.read_text().splitlines() if '=' in line and not line.startswith('#'))
+        pairs = (line.split('=', 1) for line in path.read_text().splitlines() if '=' in line and not line.startswith('#'))
+        return {name.strip(): value.strip().strip('"\'') for name, value in pairs}
 
     def lock(self, name, busy):
         self.claim()
@@ -215,6 +216,8 @@ class Computer:
         self.token = agent.secrets('model.env').get('MODEL_GATEWAY_TOKEN', '')
         if not self.token:
             raise SetupError('no model token for this agent; run: computer setup model')
+        if '{{' in agent.path(agent.part('agent').get('instructions', 'INSTRUCTIONS.md')).read_text(encoding='utf-8'):
+            raise SetupError('the instructions still have {{placeholders}}')
         self.image, waiting = image('agent'), [self.run / 'model/model.sock']
         docker('run', '-d', '--name', self.names['relay'], *box(*bind(self.run / 'model', '/run/model')), '--entrypoint', 'bun',
                self.image, '/opt/computer/browser/relay.mjs', '/run/model/model.sock', gateway()['address'],
@@ -248,7 +251,7 @@ class Computer:
         """Run a command where the agent runs: no network, no secrets but the model token, only the work folder to write."""
         agent = self.agent
         options = box(*bind(work, '/work'), *bind(self.run / 'model', '/run/model'),
-                      *bind(agent.path(agent.part('agent')['instructions']), '/instructions.md', 'readonly'))
+                      *bind(agent.path(agent.part('agent').get('instructions', 'INSTRUCTIONS.md')), '/instructions.md', 'readonly'))
         for folder in agent.part('agent').get('reads', []):
             options += bind(agent.path(folder), f'/inputs/{Path(folder).name}', 'readonly')
         if agent.browser:
