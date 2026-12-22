@@ -48,6 +48,12 @@ class Program(unittest.TestCase):
                  '--path', r'reports/\d{4}\.md', '--schedule', '*-*-* 07:00:00 UTC')
         self.assertEqual(self.run_program('check')[0], 0)
 
+    def test_own_runner(self):
+        (self.repo / 'collect.py').write_text('')
+        self.new('--runner', 'collect.py')
+        self.assertFalse((self.repo / 'tasks.json').exists())
+        self.assertEqual(self.run_program('check')[0], 0)
+
     def test_new_overwrites_nothing(self):
         (self.repo / 'tasks.json').write_text('[]')
         self.new()

@@ -72,6 +72,21 @@ class Evidence(unittest.TestCase):
         items, dropped = seen.check({'items': [good, page, *bad]}, self.PAGES)
         self.assertEqual((items, len(dropped)), ([good, page], len(bad)))
 
+    def test_a_quote_from_another_page_does_not_count(self):
+        other = {'url': 'https://example.org/about', 'links': [], 'plain': 'Our staff'}
+        items, _ = seen.check({'items': [{'url': 'https://example.org/news/1', 'quote': 'Our staff'}]}, [*self.PAGES, other])
+        self.assertEqual(items, [])
+
+    def test_malformed_results(self):
+        for rows in ('text', 7, {'url': 1}, None):
+            self.assertEqual(seen.check({'items': rows}, self.PAGES), ([], []))
+
+    def test_files_can_be_checked_too(self):
+        path = Path(tempfile.mkdtemp(dir=SCRATCH.name)) / 'notes.txt'
+        path.write_text('Boat 7: engine  smokes')
+        read = seen.from_files(path)
+        self.assertTrue(read.text('engine smokes') and not read.text('engine fine'))
+
     def test_no_items(self):
         self.assertEqual(seen.check({}, self.PAGES), ([], []))
 

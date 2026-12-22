@@ -17,9 +17,10 @@ Everything is in `agent.toml`, which goes into Git, so it holds no secrets. An u
 | `browser.rules`, `browser.rules_test` | The [site rules](site-rules.md) and their tests. |
 | `browser.timezone` | Time zone of the browser. Default UTC. |
 | `browser.login` | Sign-in pages for the login window, by name. |
-| `run.tasks` | The task list. |
-| `run.command` | Your own runner instead of `run.tasks`; see [checking results](checking.md). |
-| `run.minutes` | No new task starts after this. Default 50. |
+| `run.tasks` | The task list, a JSON file. |
+| `run.command` | Your own runner instead of `run.tasks`, which is then unused; see [checking results](checking.md). |
+| `run.minutes` | No new task starts after this. Your own runner must ask `computer.out_of_time()`. Default 50. |
+| `run.keep` | How many earlier run days to keep. Default 7. |
 | `publish.repository`, `publish.branch` | Where the results go. The branch defaults to `main`. |
 | `publish.paths` | Patterns (Python, matching the whole path) of the files a push may change. Anything else stops it. |
 | `publish.command` or `publish.prompt` | A program, or a task for a model. Runs in a fresh clone with `/results` read-only. `REHEARSAL` is `1` in a rehearsal. |
@@ -31,4 +32,4 @@ Everything is in `agent.toml`, which goes into Git, so it holds no secrets. An u
 | `schedule.calendar` | A systemd calendar expression with its time zone, such as `Mon..Fri *-*-* 08:00:00 Europe/Madrid`. |
 | `schedule.minutes` | When systemd stops the whole run. The default leaves room for the limits above. |
 
-Secrets, the browser profile and past runs are outside the repository, in `~/.local/state/sandboxed-agents/NAME`: `model.env` (written by `setup model`), `publish.env` (written by the owner), `profile`, and `runs/DATE` with `results` and each task's `work` folder and `agent.log`. Runs are kept for a week.
+Secrets, the browser profile and past runs are outside the repository, in `~/.local/state/sandboxed-agents/NAME`: `model.env` (written by `setup model`), `publish.env` (written by the owner), `profile`, and `runs/DATE` with `results` and each task's `work` folder and `agent.log`. `runs/latest` is the newest.

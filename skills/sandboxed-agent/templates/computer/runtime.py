@@ -19,7 +19,7 @@ SETTINGS = {
     'agent': {'instructions': str, 'minutes': int, 'reads': list, 'desktop': bool},
     'browser': {'hosts': list, 'pages': list, 'blocked_pages': list, 'private': list, 'rules': str, 'rules_test': str,
                 'timezone': str, 'login': dict},
-    'run': {'tasks': str, 'command': list, 'minutes': int},
+    'run': {'tasks': str, 'command': list, 'minutes': int, 'keep': int},
     'publish': {'repository': str, 'branch': str, 'paths': list, 'command': list, 'prompt': str, 'skill': str,
                 'check': list, 'desktop': bool, 'minutes': int, 'env': dict},
     'schedule': {'calendar': str, 'minutes': int},
@@ -191,10 +191,12 @@ class Computer:
     with Computer(agent, context={...}) as computer:
         result, pages = computer.do({'id': 'one', ...})
 
-    `context` reaches the agent's site rules. `pages` is what the browser really showed during the task."""
+    Each task gets `today` (a UTC date) unless it has one. `context` reaches the agent's site rules. `pages` is what the
+    browser really showed during the task: for each read, its `url`, its `links` and its text as `plain`."""
 
     def __init__(self, agent, context=None, profile=None):
         self.agent, self.context, self.profile = agent, context or {}, profile
+        self.began = time.monotonic()
         self.names = {part: f'{agent.name}-{part}' for part in ('agent', 'browser', 'relay')}
 
     def __enter__(self):
@@ -266,9 +268,15 @@ class Computer:
             quiet('rm', '-f', self.names['agent'])
             return None
 
+    def out_of_time(self):
+        """Whether run.minutes have passed, so that no new task should start."""
+        return time.monotonic() - self.began > self.agent.part('run').get('minutes', 50) * 60
+
     def do(self, task, work=None):
         """(result or None, pages): what the agent wrote, and every page the browser showed it meanwhile."""
-        work = Path(work or self.run / 'work' / str(task['id']))
+        # RUN_FOLDER keeps the agent's log after the run; without it, the next start clears the folder.
+        work = Path(work or Path(os.environ.get('RUN_FOLDER', self.run)) / 'work' / str(task['id']))
+        task = {'today': now().date().isoformat(), **task}
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
         record = self.run / 'record/pages.jsonl'

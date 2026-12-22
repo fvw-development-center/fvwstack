@@ -7,7 +7,7 @@
   computer setup model [--accounts-like CLIENT]
                                       give this agent its own model token
   computer login [SITE...]            open the login window for the owner
-  computer test                       guard and attack tests; runs use only a setup that passed them
+  computer test                       guard, attack and model tests; runs use only a setup that passed them
   computer check URL...               open pages with the saved sessions and list what the guard refused
   computer run [ID...]                do the tasks, or only these
   computer publish [--rehearse]       publish the day's results; a rehearsal works on the local commit, without
@@ -15,6 +15,8 @@
   computer all                        run, then publish: what the timer starts
   computer schedule show|on|off       the timer
   computer rebuild                    fresh images, for Chromium's security updates
+  computer remove                     turn off the timer, revoke the model token, remove containers and network;
+                                      keeps results, keys and the browser profile, and says where they are
 """
 import hashlib
 import json
@@ -26,7 +28,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -99,7 +100,7 @@ def setup_model(agent, *args):
 def status(agent):
     login = agent.browser.get('login', {})
     publish = agent.part('publish')
-    rows = [('model token', (agent.state / 'model.env').is_file(), 'computer setup model'),
+    rows = [('model gateway', (STATES / 'gateway.json').is_file(), 'computer setup gateway'), ('model token', (agent.state / 'model.env').is_file(), 'computer setup model'),
             ('tests passed for this setup', tested(agent), 'computer test')]
     if login:
         rows.append(('browser profile', (agent.state / 'profile/chromium').is_dir(), 'the owner runs: computer login'))
@@ -110,6 +111,8 @@ def status(agent):
         rows.append(('timer', on, 'computer schedule on'))
     for label, done, fix in rows:
         print(f"{'ok     ' if done else 'missing'} {label}{'' if done else ' -> ' + fix}")
+    last = agent.state / 'last-run'
+    print(f"\nLast run: {last.read_text().strip() if last.is_file() else 'none'}\nResults:  {agent.state / 'runs/latest/results'}")
     return 0 if all(done for _, done, _ in rows) else 1
 
 
@@ -188,6 +191,8 @@ def test(agent):
         pages = [f'https://{page}' for page in agent.browser.get('pages', [])[:1] + agent.browser.get('blocked_pages', [])]
         if computer.container(work, '/opt/computer/agent/attack.sh', *pages):
             raise SetupError('the attack test found a way out; do not use this setup')
+        if computer.container(work, '/opt/computer/agent/model-check.sh'):
+            raise SetupError(f'{agent.model} does not answer; check model.id and run: computer setup model')
     write_private(agent.state / 'tested', before + '\n')
 
 
@@ -209,16 +214,31 @@ def day_folder(agent):
     runs = agent.state / 'runs'
     today = now().date().isoformat()
     runs.mkdir(parents=True, exist_ok=True)
-    for old in sorted(path for path in runs.iterdir() if path.name < today)[:-7]:
+    earlier = sorted(path for path in runs.iterdir() if path.name < today)
+    for old in earlier[:max(0, len(earlier) - agent.part('run').get('keep', 7))]:
         shutil.rmtree(old)
-    folder = runs / today
+    folder, latest = runs / today, runs / 'latest'
     (folder / 'results').mkdir(parents=True, exist_ok=True)
+    latest.unlink(missing_ok=True)
+    latest.symlink_to(today)
     return folder
 
 
 def run(agent, *ids):
+    """Run the tasks and leave a line about it for `status`, also if something goes wrong."""
+    outcome = 'stopped by an error'
+    try:
+        code = work(agent, *ids)
+        outcome = 'incomplete' if code else 'complete'
+        return code
+    finally:
+        write_private(agent.state / 'last-run', f"{now().isoformat(timespec='seconds')} {outcome}{' (' + ' '.join(ids) + ')' if ids else ''}\n")
+
+
+def work(agent, *ids):
     ready(agent)
     settings, folder = agent.part('run'), day_folder(agent)
+    print(f"Results: {folder / 'results'}", flush=True)
     if settings.get('command'):
         env = {**os.environ, 'RUN_FOLDER': str(folder), 'COMPUTER': str(KIT)}
         return subprocess.run([*settings['command'], *ids], cwd=agent.root, env=env).returncode
@@ -230,14 +250,14 @@ def run(agent, *ids):
         raise SetupError(f"{settings['tasks']}: every task needs its own id, in lowercase letters, digits, dots and hyphens")
     if missing := set(ids) - set(names):
         raise SetupError(f"no task {', '.join(sorted(missing))}")
-    began, unfinished = time.monotonic(), 0
+    unfinished = 0
     with Computer(agent) as computer:
         for task in tasks:
             if ids and task['id'] not in ids:
                 continue
             target = folder / 'results' / f"{task['id']}.json"
             target.unlink(missing_ok=True)
-            if time.monotonic() - began > settings.get('minutes', 50) * 60:
+            if computer.out_of_time():
                 outcome = {'complete': False, 'reason': 'not started: out of time', 'warnings': []}
             else:
                 result, pages = computer.do(task, folder / 'work' / task['id'])
@@ -250,7 +270,7 @@ def run(agent, *ids):
             outcome = {**outcome, 'task': task, 'finished': now().isoformat(timespec='seconds')}
             target.write_text(json.dumps(outcome, ensure_ascii=False, indent=1) + '\n')
             unfinished += not outcome['complete']
-            counts = f"{len(outcome['items'])} items, {len(outcome['dropped'])} dropped, " if 'dropped' in outcome else ''
+            counts = f"{len(outcome['items'])} items, {len(outcome['dropped'])} dropped, " if 'dropped' in outcome else 'not checked, '
             print(f"{task['id']}: {counts}{'complete' if outcome['complete'] else 'incomplete: ' + str(outcome.get('reason'))}", flush=True)
     return 1 if unfinished else 0
 
@@ -273,7 +293,7 @@ def publish(agent, mode=None):
             copy = state / 'rehearsal'
             shutil.rmtree(copy, ignore_errors=True)
             copy.mkdir()
-            subprocess.run(['git', 'clone', '--quiet', '--no-hardlinks', agent.root, copy / 'repo'], check=True)
+            subprocess.run(['git', '-c', 'advice.detachedHead=false', 'clone', '--quiet', '--no-hardlinks', agent.root, copy / 'repo'], check=True)
         values = {**agent.secrets('model.env'), **keys, **{key: str(value) for key, value in settings.get('env', {}).items()},
                   'AGENT_NAME': agent.name, 'AGENT_MODEL': agent.model, 'MODEL_GATEWAY': gateway()['address'],
                   'PUBLISH_REPOSITORY': settings['repository'], 'PUBLISH_BRANCH': settings.get('branch', 'main'),
@@ -356,6 +376,9 @@ WantedBy=timers.target
         systemctl('enable', f'{name}.timer')
         systemctl('restart', f'{name}.timer')
         print(systemctl('list-timers', f'{name}.timer', '--no-pager').stdout)
+        linger = subprocess.run(['loginctl', 'show-user', str(os.getuid()), '-p', 'Linger', '--value'], capture_output=True, text=True)
+        if linger.stdout.strip() != 'yes':
+            print('It runs only while you are logged in. To change that: loginctl enable-linger')
     elif action == 'off':
         systemctl('disable', '--now', f'{name}.timer')
         print(f'{name} is off')
@@ -363,8 +386,27 @@ WantedBy=timers.target
         raise SetupError('expected: computer schedule show|on|off')
 
 
+def remove(agent):
+    agent.claim()  # Never touch an agent of the same name in another repository.
+    name = unit_name(agent)
+    if (UNITS / f'{name}.timer').exists():
+        systemctl('disable', '--now', f'{name}.timer')
+        for unit in (f'{name}.timer', f'{name}.service'):
+            (UNITS / unit).unlink(missing_ok=True)
+        systemctl('daemon-reload')
+    with agent.lock('computer', 'this agent is running; wait for it to finish'), agent.lock('publish', 'this agent is publishing'):
+        quiet('rm', '-f', *(f'{agent.name}-{part}' for part in ('agent', 'browser', 'relay', 'publisher')))
+        quiet('network', 'rm', f'{agent.name}-browser')
+        path = Path(gateway()['clients'])
+        clients = json.loads(path.read_text())
+        if clients.pop(agent.name, None):
+            write_private(path, json.dumps(clients, indent=1) + '\n')
+        (agent.state / 'model.env').unlink(missing_ok=True)
+    print(f'Removed. Left for the owner to delete: {agent.state} (results, publishing keys and browser profile, if any)')
+
+
 COMMANDS = {'status': status, 'setup': setup, 'login': login, 'test': test, 'check': check, 'run': run, 'publish': publish,
-            'all': everything, 'schedule': schedule, 'rebuild': rebuild}
+            'all': everything, 'schedule': schedule, 'rebuild': rebuild, 'remove': remove}
 
 
 def main(args):

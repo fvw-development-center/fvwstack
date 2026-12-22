@@ -21,6 +21,7 @@ Read the entry that matches the problem before changing anything.
 - Long lists drop entries that leave the screen. Read after every scroll.
 - Some sites scroll an inner panel. The kit scrolls whatever is under the middle of the page.
 - "Nothing more loaded" is not "the end". Ask for a few more scrolls, and otherwise for `complete: false`.
+- "Older" links can lead back to the same page. Stop when a page brings nothing new, and find another way to prove that the end was reached, such as an archive or category page.
 - One item can have several addresses. Turn them into one form before comparing or removing duplicates.
 
 ## Time

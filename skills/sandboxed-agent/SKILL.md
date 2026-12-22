@@ -20,17 +20,18 @@ Needs Linux with systemd, Docker, Python 3.11+, Git, and `omp` signed in to a mo
 ## Operating mode
 
 - **Plan first, in chat.** Change nothing until the owner agrees to the plan from step 0.
-- **Ask before each of these, also after the plan is approved:** signing in, a first run on the owner's accounts, live publishing or messages, turning on the timer, commits, pushes, pull requests and merges.
+- **Ask before each of these, also after the plan is approved:** signing in, a first run on the owner's accounts, live publishing or messages, turning on the timer, pushes, pull requests and merges. Ask once, with the plan, whether you may commit locally as you go.
 - **Keep the agent's own rules in its repository.** Put something in the kit only if an unrelated agent would need it too.
 
 ## 0. Interview and plan
 
 Read the repository first, then ask only what it does not answer:
 
-1. What should come out, for whom, and how would they notice a wrong or missing result?
-2. Does it need websites? Which, and does reading them need the owner's account? Prefer an official API or feed when it gives the same content.
-3. Where do results go: this machine, a GitHub repository, Telegram?
-4. When does it run, and how long may it take?
+1. What should come out, for whom, and how would they notice a wrong or missing result? Without messages, only `computer status` and the log show a failed run.
+2. What does it read? Everything the agent reads goes to the model provider; leave out personal data that the task does not need.
+3. Does it need websites? Which, and does reading them need the owner's account? If an official API or feed gives the same content, fetch it in your own runner on the host and hand it to an agent without a browser.
+4. Where do results go: this machine, a GitHub repository, Telegram?
+5. When does it run, and how long may it take?
 
 The plan names the parts it uses (sandbox only, browser, signed-in browser, publishing, schedule), the sites, what the owner must do by hand, and how you will test it. For a signed-in browser, state the risk plainly: sites may restrict accounts that are read automatically, and whoever can read the profile folder can use the accounts.
 
@@ -40,46 +41,48 @@ The plan names the parts it uses (sandbox only, browser, signed-in browser, publ
 
 ```sh
 python3 <this skill>/scripts/sandboxed_agent.py new REPO --name NAME --model PROVIDER/MODEL \
-    [--site HOST]... [--login NAME=URL]... [--publish OWNER/REPO --path REGEX...] [--schedule CALENDAR]
+    [--site HOST]... [--login NAME=URL]... [--publish OWNER/REPO --path REGEX...] \
+    [--schedule "Mon *-*-* 07:00:00 Europe/Madrid"] [--runner FILE]
 ```
 
-It adds `computer/` (the kit, never edited there), `agent.toml` (all settings, explained in [references/settings.md](references/settings.md)), `INSTRUCTIONS.md` and `tasks.json`. The name must be unique on the machine.
+It adds `computer/` (the kit, never edited there), `agent.toml` (all settings, explained in [references/settings.md](references/settings.md)), `INSTRUCTIONS.md` and `tasks.json`. Use `--runner` instead of `tasks.json` if step 2 shows that you need your own runner. The name must be unique on the machine.
 
 *Done when* it reports success.
 
 ## 2. Write the task
 
-- `tasks.json` lists the tasks. Each has an `id` and whatever the instructions need. Every task gets a fresh agent, so split work into tasks that finish within `agent.minutes`.
+- `tasks.json` lists the tasks. Each has an `id` and whatever the instructions need; the kit adds `today`, a UTC date, for wording such as "the 30 days before `today`". Every task gets a fresh agent, so split work into tasks that finish within `agent.minutes`.
+- Files the agent should read: list them in `agent.reads`, and they appear under `/inputs/`.
 - `INSTRUCTIONS.md` says where to start, what counts, when to stop and what each result field means. The kit already adds the rules above, the browser commands and the `complete`, `reason` and `warnings` fields; do not repeat them.
-- Decide how a program can tell that a result is true. With a browser, the kit keeps an item of `items` only if its `url` and `quote` were on screen. If your results have another shape, or something can be missing without the agent noticing, write your own check with `[run] command` ([references/checking.md](references/checking.md)).
+- Decide how a program can tell that a result is true. With a browser, the kit keeps an entry of `items` only if its `quote` was on screen at its `url`. **Without a browser, or for results of another shape, nothing is checked** until you write a runner that does ([references/checking.md](references/checking.md)). You also need one if the tasks change from run to run, or if something could be missing without anyone noticing.
 
 *Done when* `sandboxed_agent.py check REPO` passes.
 
-## 3. Connect the model and test
+## 3. Browser: allow what reading needs
+
+Skip without a browser.
+
+- Block the private areas of every site in `blocked_pages`: account, messages, settings, checkout, sign-out.
+- Run `computer/computer check URL` on a typical page. It shows how the page starts and what the guard refused. Add a refused host only if content is missing without it; leave ads, analytics and logging refused.
+- If a site loads content with POST, or only some addresses of a site may be opened, write site rules with their own tests ([references/site-rules.md](references/site-rules.md)).
+
+*Done when* `check` shows the content of a page of each site. For a site that needs an account, that is after step 5.
+
+## 4. Connect the model and test
 
 ```sh
-computer/computer setup gateway    # once per machine
+computer/computer setup gateway    # once per machine; it says so if there is one already
 computer/computer setup model
 computer/computer test
 ```
 
-If the machine already runs an `omp` gateway for sandboxed agents, register it with `setup gateway ADDRESS CLIENTS_FILE` instead of starting another.
+If this machine runs an `omp` gateway that the kit did not start, register it with `setup gateway ADDRESS CLIENTS_FILE` instead of starting another.
 
-*Done when* `test` ends with "No escape worked". A run repeats the test by itself whenever the setup changed.
-
-## 4. Browser: allow what reading needs
-
-*Needs* step 3. Skip without a browser.
-
-- Block the private areas of every site in `blocked_pages`: messages, settings, checkout, sign-out.
-- Run `computer/computer check URL` on a typical page. It lists what the guard refused. Add a refused host only if the content is missing without it; leave ads, analytics and logging refused.
-- If a site loads content with POST, or a page must be refused for some addresses only, write site rules with their own tests ([references/site-rules.md](references/site-rules.md)).
-
-*Done when* `check` shows the content of a page of each site, and `test` passes again.
+*Done when* `test` ends with "answered". It tries to break out of the setup and asks the model for one word. A run repeats the test by itself whenever the setup changed.
 
 ## 5. The owner signs in
 
-*Needs* step 4 and the owner's go-ahead. Skip for public sites.
+*Needs* a passing test and the owner's go-ahead. Skip for public sites.
 
 Ask the owner to run `computer/computer login` in their own terminal. It prints a local address with a one-time password; they sign in there and close the Chromium window, which saves the session. Do not run it for them in a place where you would read that address.
 
@@ -87,13 +90,13 @@ Ask the owner to run `computer/computer login` in their own terminal. It prints 
 
 ## 6. Try it
 
-Run one task with `computer/computer run ID`. Compare the result file with the real page yourself, including what is missing. Read `dropped` and `warnings`. Fix the instructions, not the result. Then run all tasks once.
+Run one task with `computer/computer run ID`; it prints where the results are. Compare them yourself with the source, the real page or file, including what is missing. Read `dropped` and `warnings`, and `agent.log` in the task's `work` folder if something is odd. Fix the instructions, not the result. Then do a full run.
 
 *Done when* the results are right and the whole run fits in `run.minutes`.
 
 ## 7. Publish
 
-Skip if results stay on this machine: they are in the `results` folder that the run used.
+Skip if results stay on this machine. `runs/latest/results` in the agent's state folder always points to the newest; `computer status` prints it. Older run days are deleted, seven are kept unless `run.keep` says otherwise, and a second run on one day replaces the first.
 
 - Prefer `[publish] command`, a plain program. Use `prompt` only if publishing itself needs a model: that model reads text from web pages while holding the publishing keys.
 - The owner creates `publish.env` in the folder that `computer/computer status` names, with mode 600: `GH_TOKEN` limited to that one repository, and `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` if it sends messages. They type the values, not you.
@@ -106,12 +109,18 @@ Skip if results stay on this machine: they are in the `results` folder that the 
 
 *Needs* every earlier step, the work merged into the branch it publishes from, and the owner's go-ahead.
 
-`computer/computer schedule show` prints the units; `schedule on` starts the timer. Tell the owner when it runs next, where to see errors (`journalctl --user -u sandboxed-agent-NAME`), and that sessions expire: a run that meets a login page reports it, and they sign in again.
+`computer/computer schedule show` prints the units; `schedule on` starts the timer. Tell the owner:
 
-*Done when* `computer/computer status` shows every line as ok.
+- when it runs next, and that a run missed while the machine was off starts when it is back;
+- that it runs whatever is in this folder at that moment, so unfinished edits belong on a branch elsewhere;
+- where to see a failure: `computer/computer status`, then `journalctl --user -u sandboxed-agent-NAME`;
+- that sessions expire: a run that meets a login page reports it, and they sign in again.
+
+*Done when* `computer/computer status` shows every line as ok. If the owner wants no timer yet, the timer line stays missing; report it as pending.
 
 ## Later
 
 - **Kit updates:** `sandboxed_agent.py check REPO` says whether `computer/` is behind; `update REPO` brings it to this version as a change to review. It never overwrites a local edit.
 - **Security updates:** `computer/computer rebuild` builds fresh images and tests them. Suggest it monthly.
+- **Retiring an agent:** `computer/computer remove` turns off its timer and revokes its token. The owner decides about the folder it names, which may hold a signed-in profile.
 - **Problems:** read [references/lessons.md](references/lessons.md) before changing anything.

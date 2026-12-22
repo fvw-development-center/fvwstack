@@ -10,7 +10,8 @@ Options of new:
   --login NAME=URL     a sign-in page for the owner's login window (repeat)
   --publish OWNER/REPO GitHub repository that receives the results
   --path REGEX         a file the publishing step may change, as a full-match pattern (repeat)
-  --schedule CALENDAR  when it runs, as a systemd calendar expression with a time zone
+  --schedule CALENDAR  when it runs, for example "Mon *-*-* 07:00:00 Europe/Madrid" (systemd calendar expression)
+  --runner FILE        your own Python runner instead of tasks.json
 """
 import argparse
 import hashlib
@@ -97,7 +98,8 @@ def new(args):
                      '# Private areas, as host/path: messages, settings, checkout, sign-out.\nblocked_pages = []\n')
         if logins:
             parts.append('[browser.login]\n' + ''.join(f'{name} = {json.dumps(url)}\n' for name, _, url in logins))
-    parts.append('[run]\ntasks = "tasks.json"\nminutes = 50\n')
+    parts.append('[run]\n' + (f'command = {quoted(["python3", "-B", args.runner])}\n' if args.runner else 'tasks = "tasks.json"\n')
+                 + 'minutes = 50\n# How many earlier run days to keep.\nkeep = 7\n')
     if args.publish:
         parts.append(f'[publish]\nrepository = {json.dumps(args.publish)}\n'
                      '# Runs in a fresh clone, with /results read-only.\ncommand = ["python3", "publish.py"]\n'
@@ -108,16 +110,17 @@ def new(args):
     shutil.copytree(KIT, repo / 'computer', ignore=shutil.ignore_patterns('__pycache__'))
     record(repo / 'computer', files(KIT))
     starters = {'agent.toml': '\n'.join(parts),
-                'INSTRUCTIONS.md': INSTRUCTIONS % json.dumps({**result, 'complete': True, 'reason': '', 'warnings': []}, indent=2),
-                'tasks.json': '[\n  {"id": "example"}\n]\n'}
+                'INSTRUCTIONS.md': INSTRUCTIONS % json.dumps({**result, 'complete': True, 'reason': '', 'warnings': []}, indent=2)}
+    if not args.runner:
+        starters['tasks.json'] = '[\n  {"id": "example"}\n]\n'
     for name, text in starters.items():
         if (repo / name).exists():
             print(f'Kept your {name}')
         else:
             (repo / name).write_text(text, encoding='utf-8')
     settings_error(repo, stop=True)
-    print(f'Added computer/ {version(files(KIT))}, agent.toml, INSTRUCTIONS.md and tasks.json to {repo}\n'
-          'Next: write the instructions and tasks, then run check')
+    print(f"Added computer/ {version(files(KIT))}, {', '.join(starters)} to {repo}\n"
+          f"Next: write the instructions and {args.runner or 'tasks'}, then run check")
 
 
 def settings_error(repo, stop=False):
@@ -191,6 +194,7 @@ def main():
                 command.add_argument(f'--{option}', action='append', default=[])
             command.add_argument('--publish')
             command.add_argument('--schedule')
+            command.add_argument('--runner')
     args = cli.parse_args()
     return args.action(args)
 
