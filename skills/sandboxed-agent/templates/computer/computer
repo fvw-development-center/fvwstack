@@ -1,0 +1,431 @@
+#!/usr/bin/env python3
+"""The agent's computer. Run from anywhere; it works on the repository that holds it.
+
+  computer status                     what is set up and what is missing
+  computer setup gateway [ADDRESS CLIENTS_FILE]
+                                      start this machine's model gateway, or register one that already runs
+  computer setup model [--accounts-like CLIENT]
+                                      give this agent its own model token
+  computer login [SITE...]            open the login window for the owner
+  computer test                       guard, attack and model tests; runs use only a setup that passed them
+  computer check URL...               open pages with the saved sessions and list what the guard refused
+  computer run [ID...]                do the tasks, or only these
+  computer publish [--rehearse]       publish the day's results; a rehearsal works on the local commit, without
+                                      publishing keys, and leaves what it would publish for the owner to read
+  computer all                        run, then publish: what the timer starts
+  computer schedule show|on|off       the timer
+  computer rebuild                    fresh images, for Chromium's security updates
+  computer remove                     turn off the timer, revoke the model token, remove containers and network;
+                                      keeps results, keys and the browser profile, and says where they are
+"""
+import hashlib
+import json
+import os
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from runtime import (KIT, STATES, Agent, Computer, SetupError, bind, box, browser_box, clear, docker, drop, gateway, image, named,
+                     now, quiet, write_private)
+from seen import check as check_items
+
+UNITS = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'systemd/user'
+
+
+def systemctl(*args, check=True):
+    return subprocess.run(['systemctl', '--user', *args], check=check, capture_output=True, text=True)
+
+
+# Setup
+
+def setup(agent, what=None, *args):
+    if what == 'gateway':
+        setup_gateway(*args)
+    elif what == 'model':
+        setup_model(agent, *args)
+    else:
+        raise SetupError('expected: computer setup gateway | model')
+
+
+def setup_gateway(address=None, clients=None):
+    record = STATES / 'gateway.json'
+    if address:
+        if not clients or not Path(clients).expanduser().is_file():
+            raise SetupError('give the address and the clients file of the running gateway')
+        write_private(record, json.dumps({'address': address, 'clients': str(Path(clients).expanduser().resolve())}) + '\n')
+        return print(f'Using the gateway at {address}')
+    if record.exists():
+        return print(f"This machine already has a gateway at {gateway()['address']}")
+    bridge = docker('network', 'inspect', 'bridge', '-f', '{{(index .IPAM.Config 0).Gateway}}', check=True, capture_output=True)
+    address, clients = bridge.stdout.strip() + ':14000', STATES / 'gateway/clients.json'
+    if not clients.exists():
+        write_private(clients, '{}\n')
+    UNITS.mkdir(parents=True, exist_ok=True)
+    for unit in ('sandboxed-agents-broker.service', 'sandboxed-agents-gateway.service'):
+        text = (KIT / 'host' / unit).read_text().replace('@ADDRESS@', address).replace('@CLIENTS@', str(clients))
+        (UNITS / unit).write_text(text)
+    systemctl('daemon-reload')
+    systemctl('enable', '--now', 'sandboxed-agents-gateway.service')
+    write_private(record, json.dumps({'address': address, 'clients': str(clients)}) + '\n')
+    print(f'Model gateway running at {address}, using this machine\'s omp login')
+
+
+def setup_model(agent, *args):
+    """A token of its own, limited to this agent's model. The gateway re-reads its clients while running."""
+    agent.claim()
+    path = Path(gateway()['clients'])
+    clients = json.loads(path.read_text())
+    entry = {'models': [agent.model]}
+    if args[:1] == ('--accounts-like',) and len(args) == 2:
+        if args[1] not in clients:
+            raise SetupError(f"no client {args[1]}; there are: {', '.join(clients) or 'none'}")
+        accounts = clients[args[1]].get('accounts')
+        if accounts:
+            entry['accounts'] = accounts
+    elif args:
+        raise SetupError('expected: computer setup model [--accounts-like CLIENT]')
+    token = secrets.token_urlsafe(32)
+    write_private(agent.state / 'model.env', f'MODEL_GATEWAY_TOKEN={token}\n')
+    clients[agent.name] = {'tokenSha256': hashlib.sha256(token.encode()).hexdigest(), **entry}
+    write_private(path, json.dumps(clients, indent=1) + '\n')
+    print(f'{agent.name} may use {agent.model}; its token is in {agent.state / "model.env"}')
+
+
+def status(agent):
+    login = agent.browser.get('login', {})
+    publish = agent.part('publish')
+    rows = [('model gateway', (STATES / 'gateway.json').is_file(), 'computer setup gateway'), ('model token', (agent.state / 'model.env').is_file(), 'computer setup model'),
+            ('tests passed for this setup', tested(agent), 'computer test')]
+    if login:
+        rows.append(('login window used and closed', (agent.state / 'login-closed').is_file(), 'the owner runs: computer login'))
+    if publish:
+        try:
+            keys, fix = bool(agent.secrets('publish.env').get('GH_TOKEN')), 'GH_TOKEN is missing in publish.env'
+        except SetupError as exc:
+            keys, fix = False, f'the owner fixes this: {exc}'
+        rows.append(('publishing keys', keys, fix))
+    if agent.part('schedule'):
+        on = systemctl('is-active', f'{unit_name(agent)}.timer', check=False).stdout.strip() == 'active'
+        rows.append(('timer', on, 'computer schedule on'))
+    for label, done, fix in rows:
+        print(f"{'ok     ' if done else 'missing'} {label}{'' if done else ' -> ' + fix}")
+    last = agent.state / 'last-run'
+    print(f"\nLast run: {last.read_text().strip() if last.is_file() else 'none'}\nResults:  {agent.state / 'runs/latest/results'}")
+    return 0 if all(done for _, done, _ in rows) else 1
+
+
+# Browser
+
+def login(agent, *sites):
+    pages = agent.browser.get('login', {})
+    unknown = [site for site in sites if site not in pages]
+    if not pages or unknown:
+        raise SetupError(f"[browser.login] has no {', '.join(unknown) or 'sites'}; it lists: {', '.join(pages) or 'none'}")
+    with agent.lock('computer', 'the browser is in use; wait for the run to finish'):
+        profile, name = agent.state / 'profile', f'{agent.name}-browser'
+        (profile / 'chromium').mkdir(parents=True, exist_ok=True, mode=0o700)
+        profile.chmod(0o700)
+        password = secrets.token_hex(4)
+        options, _ = browser_box(agent, 'login')
+        docker('run', '-d', *named(agent, 'browser'), '--hostname', name, *options, *bind(profile, '/profile'),
+               '--env', 'VNC_PASSWORD', '--publish', '127.0.0.1::6080', image('browser'), 'login',
+               *(pages[site] for site in sites or pages), env={**os.environ, 'VNC_PASSWORD': password},
+               check=True, stdout=subprocess.DEVNULL)
+        try:
+            port = docker('port', name, '6080/tcp', check=True, capture_output=True).stdout.split(':')[-1].strip()
+            print('Open this address on this computer, sign in, then close the Chromium window to finish:\n'
+                  f'  http://127.0.0.1:{port}/vnc.html#autoconnect=true&resize=scale&password={password}', flush=True)
+            docker('wait', name, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        finally:
+            drop(agent, 'browser', seconds=15)
+        write_private(agent.state / 'login-closed', now().isoformat(timespec='seconds') + '\n')
+        print(f'Sessions saved in {profile}. Whoever can read that folder can use the accounts.')
+
+
+def check(agent, *urls):
+    if not urls:
+        raise SetupError('expected: computer check URL...')
+    with agent.lock('computer', 'the browser is in use'):
+        profile = agent.state / 'profile'
+        (profile / 'chromium').mkdir(parents=True, exist_ok=True, mode=0o700)
+        options, _ = browser_box(agent, 'browse')
+        return docker('run', *named(agent, 'browser'), *options, *bind(profile, '/profile'),
+                      image('browser'), 'check', *urls).returncode
+
+
+# Tests
+
+def fingerprint(agent):
+    """Changes whenever anything the tests vouch for does: the kit, the browser settings, the site rules, the images."""
+    digest = hashlib.sha256(json.dumps([agent.model, agent.browser, agent.part('agent')], sort_keys=True).encode())
+    files = [path for path in sorted(KIT.rglob('*')) if path.is_file() and '__pycache__' not in path.parts]
+    files += [agent.path(agent.browser[key]) for key in ('rules', 'rules_test') if key in agent.browser]
+    for path in files:
+        digest.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
+    for kind in ('agent', *(['browser'] if agent.browser else [])):
+        tag = image(kind)
+        digest.update(quiet('image', 'inspect', '-f', '{{.Id}}', tag).stdout.encode())
+    return digest.hexdigest()
+
+
+def tested(agent):
+    try:
+        return (agent.state / 'tested').read_text().strip() == fingerprint(agent)
+    except FileNotFoundError:
+        return False
+
+
+def test(agent):
+    agent.claim()
+    (agent.state / 'tested').unlink(missing_ok=True)
+    before = fingerprint(agent)
+    if agent.browser:
+        with agent.lock('computer', 'the browser is in use'):
+            options, _ = browser_box(agent, 'login')
+            if docker('run', *options, image('browser'), 'test').returncode:
+                raise SetupError('the guard let something through; do not use this setup')
+    with tempfile.TemporaryDirectory() as folder, Computer(agent, profile=Path(folder) / 'profile') as computer:
+        work = Path(folder) / 'work'
+        work.mkdir()
+        pages = [f'https://{page}' for page in agent.browser.get('pages', [])[:1] + agent.browser.get('blocked_pages', [])]
+        if computer.container(work, '/opt/computer/agent/attack.sh', *pages):
+            raise SetupError('the attack test found a way out; do not use this setup')
+        if computer.container(work, '/opt/computer/agent/model-check.sh'):
+            raise SetupError(f'{agent.model} does not answer; check model.id and run: computer setup model')
+    write_private(agent.state / 'tested', before + '\n')
+
+
+def ready(agent):
+    if not tested(agent):
+        print('The setup changed since its last test; testing it first', flush=True)
+        test(agent)
+
+
+def rebuild(agent):
+    for kind in ('agent', *(['browser'] if agent.browser else [])):
+        image(kind, rebuild=True)
+    test(agent)
+
+
+# Runs
+
+def day_folder(agent):
+    runs = agent.state / 'runs'
+    today = now().date().isoformat()
+    runs.mkdir(parents=True, exist_ok=True)
+    earlier = sorted(path for path in runs.iterdir() if path.name < today)
+    for old in earlier[:max(0, len(earlier) - agent.part('run').get('keep', 7))]:
+        clear(old)
+    folder, latest = runs / today, runs / 'latest'
+    (folder / 'results').mkdir(parents=True, exist_ok=True)
+    latest.unlink(missing_ok=True)
+    latest.symlink_to(today)
+    return folder
+
+
+def run(agent, *ids):
+    """Run the tasks and leave a line about it for `status`, also if something goes wrong."""
+    outcome = 'stopped by an error'
+    try:
+        code = work(agent, *ids)
+        outcome = 'incomplete' if code else 'complete'
+        return code
+    finally:
+        write_private(agent.state / 'last-run', f"{now().isoformat(timespec='seconds')} {outcome}{' (' + ' '.join(ids) + ')' if ids else ''}\n")
+
+
+def work(agent, *ids):
+    settings, folder = agent.part('run'), day_folder(agent)  # First, so that a run that fails its tests publishes nothing old.
+    ready(agent)
+    print(f"Results: {folder / 'results'}", flush=True)
+    if settings.get('command'):
+        env = {**os.environ, 'RUN_FOLDER': str(folder), 'COMPUTER': str(KIT)}
+        return subprocess.run([*settings['command'], *ids], cwd=agent.root, env=env).returncode
+    tasks = agent.tasks()
+    if missing := set(ids) - {task['id'] for task in tasks}:
+        raise SetupError(f"no task {', '.join(sorted(missing))}")
+    if not ids:
+        # A full run replaces the day's results, so nothing stale is published.
+        for old in (folder / 'results').iterdir():
+            old.unlink()
+    unfinished = 0
+    with Computer(agent) as computer:
+        for task in tasks:
+            if ids and task['id'] not in ids:
+                continue
+            target = folder / 'results' / f"{task['id']}.json"
+            target.unlink(missing_ok=True)
+            if computer.out_of_time():
+                outcome = {'complete': False, 'reason': 'not started: out of time', 'warnings': []}
+            else:
+                result, pages = computer.do(task, folder / 'work' / task['id'])
+                if not isinstance(result, dict):
+                    outcome = {'complete': False, 'reason': 'the agent left no readable result', 'warnings': []}
+                else:
+                    outcome = dict(result, complete=result.get('complete') is True)
+                    if agent.browser:
+                        outcome['items'], outcome['dropped'] = check_items(result, pages)
+            outcome = {**outcome, 'task': task, 'finished': now().isoformat(timespec='seconds')}
+            target.write_text(json.dumps(outcome, ensure_ascii=False, indent=1) + '\n')
+            unfinished += not outcome['complete']
+            counts = f"{len(outcome['items'])} items, {len(outcome['dropped'])} dropped, " if 'dropped' in outcome else 'not checked, '
+            print(f"{task['id']}: {counts}{'complete' if outcome['complete'] else 'incomplete: ' + str(outcome.get('reason'))}", flush=True)
+    return 1 if unfinished else 0
+
+
+def publish(agent, mode=None):
+    settings, rehearsal = agent.publishing(), mode == '--rehearse'
+    if mode and not rehearsal:
+        raise SetupError('expected: computer publish [--rehearse]')
+    folder = (agent.state / 'runs/latest').resolve()
+    if not (folder / 'results').is_dir():
+        raise SetupError('nothing to publish yet; run: computer run')
+    minutes = settings.get('minutes', 15)
+    with agent.lock('publish', 'publishing is already running'):
+        state = agent.state / 'publish'
+        state.mkdir(exist_ok=True, mode=0o700)
+        keys = {} if rehearsal else agent.secrets('publish.env')
+        if rehearsal:
+            copy = state / 'rehearsal'
+            shutil.rmtree(copy, ignore_errors=True)
+            copy.mkdir()
+            subprocess.run(['git', '-c', 'advice.detachedHead=false', 'clone', '--quiet', '--no-hardlinks', agent.root, copy / 'repo'], check=True)
+        values = {**agent.secrets('model.env'), **keys, **{key: str(value) for key, value in settings.get('env', {}).items()},
+                  'AGENT_NAME': agent.name, 'AGENT_MODEL': agent.model, 'MODEL_GATEWAY': gateway()['address'],
+                  'PUBLISH_REPOSITORY': settings['repository'], 'PUBLISH_BRANCH': settings.get('branch', 'main'),
+                  'PUBLISH_PATHS': json.dumps(settings['paths']), 'PUBLISH_COMMAND': json.dumps(settings.get('command', [])),
+                  'PUBLISH_PROMPT': settings.get('prompt', ''), 'PUBLISH_SKILL': settings.get('skill', ''), 'PUBLISH_MINUTES': str(minutes),
+                  'RESULTS_DATE': folder.name, 'PUBLISH_CHECK': json.dumps(settings.get('check', [])), 'REHEARSAL': '1' if rehearsal else '',
+                  'AGENT_DESKTOP': '1' if settings.get('desktop') else ''}
+        drop(agent, 'publisher')
+        try:
+            return docker('run', *named(agent, 'publisher'), *box(*bind(state, '/state'), *bind(folder / 'results', '/results', 'readonly')),
+                          *(item for key in values for item in ('--env', key)), '--entrypoint', '/bin/bash', image('agent'),
+                          '/opt/computer/publisher/start.sh', env={**os.environ, **values}, timeout=(minutes + 5) * 60).returncode
+        finally:
+            drop(agent, 'publisher')
+            if rehearsal:
+                print(f"Rehearsed in {state / 'rehearsal/repo'}")
+
+
+def everything(agent):
+    """A failed run still publishes, so the owner hears about what is missing."""
+    failed = 0
+    if agent.part('run'):
+        try:
+            failed = run(agent)
+        except (SetupError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f'The run stopped: {exc}', file=sys.stderr)
+            failed = 1
+    if agent.part('publish'):
+        failed = publish(agent) or failed
+    return failed
+
+
+# Timer
+
+def unit_name(agent):
+    return f'sandboxed-agent-{agent.name}'
+
+
+def schedule(agent, action='show'):
+    settings, name = agent.part('schedule'), unit_name(agent)
+    if not settings.get('calendar'):
+        raise SetupError('agent.toml: [schedule] needs calendar')
+    # Long enough for the run and the publishing after it, so systemd never cuts off a run that is within its limits.
+    minutes = settings.get('minutes') or (agent.part('run').get('minutes', 50) + agent.part('agent').get('minutes', 12)
+                                          + agent.part('publish').get('minutes', 15) + 15)
+    # systemd expands % and splits on spaces.
+    root, program = (str(path).replace('%', '%%') for path in (agent.root, KIT / 'computer'))
+    units = {
+        f'{name}.service': f'''[Unit]
+Description=Sandboxed agent {agent.name}
+After=network-online.target sandboxed-agents-gateway.service
+
+[Service]
+Type=oneshot
+WorkingDirectory={root}
+ExecStart=/usr/bin/env python3 -B "{program}" all
+TimeoutStartSec={minutes}min
+UMask=0077
+''',
+        f'{name}.timer': f'''[Unit]
+Description=Schedule of sandboxed agent {agent.name}
+
+[Timer]
+OnCalendar={settings['calendar']}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+'''}
+    if action == 'show':
+        print('\n'.join(f'# {UNITS / unit}\n{text}' for unit, text in units.items()))
+    elif action == 'on':
+        ready(agent)
+        subprocess.run(['systemd-analyze', 'calendar', settings['calendar']], check=True, stdout=subprocess.DEVNULL)
+        UNITS.mkdir(parents=True, exist_ok=True)
+        for unit, text in units.items():
+            (UNITS / unit).write_text(text)
+        systemctl('daemon-reload')
+        systemctl('enable', f'{name}.timer')
+        systemctl('restart', f'{name}.timer')
+        print(systemctl('list-timers', f'{name}.timer', '--no-pager').stdout)
+        linger = subprocess.run(['loginctl', 'show-user', str(os.getuid()), '-p', 'Linger', '--value'], capture_output=True, text=True)
+        if linger.stdout.strip() != 'yes':
+            print('It runs only while you are logged in. To change that: loginctl enable-linger')
+    elif action == 'off':
+        systemctl('disable', '--now', f'{name}.timer')
+        print(f'{name} is off')
+    else:
+        raise SetupError('expected: computer schedule show|on|off')
+
+
+def remove(agent):
+    agent.claim()  # Never touch an agent of the same name in another repository.
+    name = unit_name(agent)
+    if (UNITS / f'{name}.timer').exists():
+        systemctl('disable', '--now', f'{name}.timer')
+        for unit in (f'{name}.timer', f'{name}.service'):
+            (UNITS / unit).unlink(missing_ok=True)
+        systemctl('daemon-reload')
+    with agent.lock('computer', 'this agent is running; wait for it to finish'), agent.lock('publish', 'this agent is publishing'):
+        drop(agent, 'agent', 'browser', 'relay', 'publisher')
+        quiet('network', 'rm', f'{agent.name}-browser')
+        path = Path(gateway()['clients'])
+        clients = json.loads(path.read_text())
+        if clients.pop(agent.name, None):
+            write_private(path, json.dumps(clients, indent=1) + '\n')
+        (agent.state / 'model.env').unlink(missing_ok=True)
+    print(f'Removed. Left for the owner to delete: {agent.state} (results, publishing keys and browser profile, if any)')
+
+
+COMMANDS = {'status': status, 'setup': setup, 'login': login, 'test': test, 'check': check, 'run': run, 'publish': publish,
+            'all': everything, 'schedule': schedule, 'rebuild': rebuild, 'remove': remove}
+
+
+def main(args):
+    if not args or args[0] not in COMMANDS:
+        sys.exit(__doc__)
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit('stopped'))  # So that containers are cleaned up.
+    try:
+        return COMMANDS[args[0]](Agent(KIT.parent), *args[1:])
+    except TypeError as exc:
+        if 'positional argument' not in str(exc):
+            raise
+        sys.exit(__doc__)
+    except KeyboardInterrupt:
+        return 130
+    except (SetupError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f'computer: {exc}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

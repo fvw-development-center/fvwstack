@@ -1,0 +1,5 @@
+computer:
+  enabled: true
+  display: all
+  maxWidth: 1280
+  maxHeight: 800

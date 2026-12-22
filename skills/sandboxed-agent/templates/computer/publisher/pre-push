@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec python3 /opt/computer/publisher/state.py guard "$PWD" "$(git config computer.base)"
