@@ -77,6 +77,11 @@ def read_result(path):
         return None
 
 
+def read_record(path):
+    """The pages the browser recorded, one JSON object per line. Only a newline ends a line: pages may hold other separators."""
+    return [json.loads(line) for line in path.read_text(encoding='utf-8').split('\n') if line]
+
+
 def typed(values, schema, where=''):
     # A misspelled limit must not pass as no limit.
     for key, value in values.items():
@@ -370,4 +375,4 @@ class Computer:
             self.container(work, '/opt/computer/agent/start.sh', log=log,
                            minutes=self.agent.part('agent').get('minutes', 12) + 3)
         defuse(work)
-        return read_result(work / 'result.json'), [json.loads(line) for line in record.read_text().splitlines()]
+        return read_result(work / 'result.json'), read_record(record)

@@ -115,6 +115,13 @@ class Leftovers(unittest.TestCase):
         self.result.symlink_to('/etc/hostname')
         self.assertIsNone(runtime.read_result(self.result))
 
+    def test_page_text_does_not_split_records(self):
+        text = 'before' + ''.join(map(chr, (0x85, 0x2028, 0x2029))) + 'after'
+        page = {'url': 'https://example.org/', 'links': [], 'plain': text}
+        record = self.work / 'pages.jsonl'
+        record.write_text((json.dumps(page, ensure_ascii=False) + '\n') * 2, encoding='utf-8')
+        self.assertEqual(runtime.read_record(record), [page, page])
+
     def test_clears_and_defuses(self):
         outside = Path(tempfile.mkdtemp(dir=SCRATCH.name)) / 'keep.txt'
         outside.write_text('keep')
