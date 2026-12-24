@@ -34,14 +34,14 @@ sys.exit(incomplete)  # `computer status` shows it.
 - `Seen(pages)` has `links`, and `text(words, url)` for words at an address. Leave out `url` to look everywhere.
 - For an agent that reads files, use `from_files(path, ...)` from `seen` the same way: check that every quote is in a file and that every row of the input was answered exactly once.
 - `results` may hold files from an earlier run on the same day. Replace them all in a full run, or reuse them on purpose.
-- The runner runs on this machine with your rights, unlike the agent. Keep it to preparing tasks and checking results.
+- The runner runs on this machine with your rights, unlike the agent. Keep it to preparing tasks, collecting what they need and checking results. If the result calls for judgment, a runner that writes the conclusions itself, or calls `do` only for a side task, has replaced the agent: see [judgment.md](judgment.md).
 
 Checks worth writing:
 
 - **Missed items:** compare every matching link that was on screen with what the agent reported.
 - **Dates and periods:** compute the period in the runner and pass it in the task, so that the agent and the check use the same one.
 - **Reached the end:** require proof, such as an entry older than the period, before calling a task complete.
-- **Facts a program can work out:** take dates, prices or numbers from the address or page text instead of asking the agent.
+- **Facts a program can work out:** take dates, prices or numbers from the address or page text instead of asking the agent. This is about facts: what they mean stays with the agent.
 - **An incomplete result stays visible:** keep what was verified, say what is missing, and start the next run from the last complete one.
 
 The agent writes the result file. Treat every field as untrusted: check types, and never use one as a file name, command or address to fetch.
