@@ -49,7 +49,7 @@ python3 <this skill>/scripts/sandboxed_agent.py new REPO --name NAME --model PRO
     [--schedule "Mon *-*-* 07:00:00 Europe/Madrid"] [--runner FILE]
 ```
 
-It adds `computer/` (the kit, never edited there), `agent.toml` (all settings, explained in [references/settings.md](references/settings.md)), `INSTRUCTIONS.md` and `tasks.json`. Use `--runner` instead of `tasks.json` if step 2 shows that you need your own runner. The name must be unique on the machine.
+It adds `computer/` (the batch kit, never edited there), `agent.toml`, `INSTRUCTIONS.md` and, in batch mode, `tasks.json`. For the Herdr reference, use `--runner FILE`, then add `herdr-agent.toml` and the runner handoff from [the Herdr reference](references/herdr.md); the scaffolder does not install or start Herdr. See [settings](references/settings.md). The name must be unique on the machine.
 
 *Done when* it reports success.
 
