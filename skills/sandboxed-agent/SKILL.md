@@ -99,7 +99,7 @@ Run one task with `computer/computer run ID`; it prints where the results are. C
 
 If the plan leaves a judgment to the agent, read the result as the owner would. It fails if it only repeats what the pages say. It needs a conclusion or a recommendation with its evidence, or a reasoned "nothing to change today".
 
-For persistent Herdr agents, set up the [dedicated Langfuse project and host exporter](references/herdr.md#set-up-langfuse-during-agent-onboarding) as part of onboarding. Verify the no-send rehearsal's prompt, response, and conversation grouping in that project before enabling the schedule.
+For persistent Herdr agents, [create a project per agent in the **ICM Agents** Langfuse organization and register it with the host exporter](references/herdr.md#set-up-langfuse-during-agent-onboarding). Verify the no-send rehearsal's prompt, response, and conversation grouping in that agent's project before enabling its schedule.
 
 *Done when* the results are right, the agent made the decisions the plan gives it, the whole run fits in `run.minutes`, and a Herdr rehearsal is visible in the dedicated project.
 

@@ -10,9 +10,9 @@ Use the shared [sandboxed-agent-kit](https://github.com/fvw-icm-workspaces/sandb
 
 ## Set up Langfuse during agent onboarding
 
-Use the host's dedicated **ICM Agents** project, not Software Factory or another shared project. Follow the kit's [local Langfuse setup](https://github.com/fvw-icm-workspaces/sandboxed-agent-kit#local-langfuse) once on each host. Keep the project credentials in the private host file; never give them to a worker or put them in Git. The shared exporter automatically picks up new Herdr workers and exports their saved prompts, responses, tools, task inputs/results, and usage. Treat project access as access to the transcripts.
+Use the dedicated **ICM Agents** organization. Create a separate Langfuse project and API key for each agent; never reuse Software Factory or another worker's project. Follow the kit's [local Langfuse setup](https://github.com/fvw-icm-workspaces/sandboxed-agent-kit#local-langfuse) to register each new project with the host exporter. Keep credentials in the private host file, not in the worker or Git. The exporter captures saved prompts, responses, tools, task inputs and results, and usage. Treat access to the project as access to the transcripts.
 
-Before enabling the schedule, verify that a no-send rehearsal appears under the new agent's name, with input and output grouped in the expected conversation. If the host exporter or project is missing, set it up during onboarding.
+Before enabling the schedule, verify that a no-send rehearsal appears in that agent's project, with input and output grouped in the expected conversation. If the host exporter, organization, or project is missing, set it up during onboarding.
 
 ## Rehearse, then cut over
 
